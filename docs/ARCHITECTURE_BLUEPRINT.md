@@ -1,897 +1,402 @@
-# ai-ingest-gateway 架构蓝图（可插拔写入网关）
+# 受控 JDBC 薄执行网关架构蓝图 V1.1
 
-版本：0.2  
-状态：给实现 AI / 开发同学的技术蓝图（包含业务背景与实现要求）  
-现有项目：`D:\ai\work_space\deepseek\ai-ingest-gateway`（Java 17 / Spring Boot 4.2.1 / Vue 3 的 MVP）
+状态：实施基线评审稿（已并入 2026-12-21 评审补录：输入插件绑定 token、工作线程解析、两层并发、无事务写入策略）；仅设计，未编写或修改业务代码。项目：`D:/ai/work_space/deepseek/ai-ingest-gateway`。本文件整体替代 V1.0 及仓库此前 v0.2 蓝图；历史版本仅保留供追溯，不能把多版要求叠加执行。
 
----
+## 顶部变更摘要
 
-## 0. 核心决策速览
+- 目标收敛为受控 JDBC 薄执行网关，首版仍交付 JSON 基础 CRUD。
+- 删除首版 resource 前置配置、资源别名、字段/行权限和 rowPolicy；这些作为 P1 可选扩展，不是开工依赖。
+- 权限改为 token 绑定数据源、允许表、允许操作和 `input_plugin_code`；请求显式携带 operation/table；endpoint 仅作为可选配置模板，创建 token 时复制配置，运行时以 token 为准。
+- 准入前只检查请求头/token/Content-Type，并按实际读取字节有界接收原始请求体；JSON 解析、operation/table 授权和元数据校验在工作线程内执行；队列同时限制任务数和请求体总字节，接收阶段有独立的并发/内存预算。
+- 条件简化为非嵌套 AND 的 eq/in/isNull/isNotNull，不接受原始 SQL、复杂 AST；UPDATE/DELETE 要求非空条件，不再强制主键单行定位。
+- 基础标准 SQL 不要求内置方言认证；元数据负责真实标识符/类型验证，高级能力单独探测和声明。
+- 首版取消请求状态持久化、幂等状态机、UNKNOWN 人工核对页面和复杂迁移编排；保留明确的提交结果不确定错误与禁止盲目重试说明。
+- 新增全局执行并发10、每数据源默认5、有界等待100、排队超时30秒；单数据源默认最多执行5个，工作线程等待连接也计入执行并发；管理 API 不进入数据执行池；采用 DeferredResult 异步等待。
+- 明确线程池、Tomcat、Hikari、单源并发、数据库锁各自边界；默认没有 JVM 表锁。
+- 新增数据源写入策略：`REQUIRE_TRANSACTION`（默认）和 `ALLOW_NON_TRANSACTIONAL`（管理员显式启用）；后者每请求只允许一条 DML，拒绝多行 INSERT，响应和日志标记 `transactional:false`，不承诺请求原子性。
+- 输入插件由 token 的 `input_plugin_code` 决定，客户端不能通过请求参数切换；Content-Type 与插件不匹配返回 415。
+- 注册接口与页面均实现，由 registration.enabled 默认关闭控制。
+- 数据库错误返回脱敏 message、sqlState、vendorCode；服务端保存完整异常链和堆栈，但凭据/完整载荷仍脱敏。
 
-- **单体 + 插件化**：一个 Spring Boot 服务、一个元数据库；输入格式和 JDBC 驱动通过 SPI/驱动包扩展，不拆微服务。
-- **控制面/数据面分离**：管理后台配置数据源、驱动、endpoint、token、系统设置；写入接口只做 token 校验、解析、校验、参数化写入、日志。
-- **JDBC 驱动可插拔**：后台可上传驱动 jar、登记驱动类；数据源填 JDBC URL，不再写死 `DbType` 枚举。
-- **输入格式可插拔**：定义 `IngestInputPlugin` SPI；首版内置 JSON 插件，后续 Excel 以新插件加入，功能列表自动显示。
-- **认证按需求使用 Spring 拦截器**：管理端用 JWT access + refresh token；写入端用绑定 endpoint 的 opaque token；默认 `admin/admin`，首次登录强制改密。
-- **配置分层**：启动必需参数用环境变量/`application.yml`；运行参数存 `system_config`，后台可改；如日志保留天数、驱动目录、上传限制、token TTL 等。
-- **日志清理**：`ingest_log` 按保留天数定时分批清理；管理端可查日志。
-- **风险边界**：上传并执行 JDBC jar 等价于代码执行，必须仅限可信管理员；注册默认关闭；生产建议 HTTPS + MySQL 元数据库。
+## 1. 业务范围与交付边界
 
----
+上游 AI 平台负责字段映射、计算、推理和流程编排。网关接收表名、操作和行数据/条件，经认证、授权、真实 JDBC 元数据校验，生成参数化 SQL 并执行，返回结果或错误。服务不建表、不信任客户端 DDL、不承担数据治理、调度或通用业务平台职责。
 
-## 1. 业务背景
+首版必须交付：登录/注册开关/首次改密；驱动上传与管理；数据源管理和测试；JSON 输入 SPI/注册表/功能列表；token 绑定输入插件（可选 endpoint 配置模板）；基础 CRUD；工作线程解析与有界请求体接收；两层并发准入；写入事务策略（含显式非事务单 DML 模式）；注入防护；配置中心；调用日志/管理审计/保留清理；Vue 页面；旧 `/api/insert` 兼容；部署及验收文档。
 
-公司数据平台有一个 001 AI 平台（云 SaaS / 类似 Dify）。平台工作流里通常是：
+P1 可选：Excel、外部输入插件目录加载及后台上传；分页方言适配；复杂条件；字段/行权限；乐观锁专门配置；强幂等；多实例全局并发治理。没有明确需求不自动实施。
 
-1. 数据库检索节点取业务数据；
-2. AI 节点加工、判断、生成内容；
-3. 平台前置节点完成字段映射、格式整理；
-4. 最后通过 HTTP 节点 POST 到外部服务，将最终数据写入业务数据库。
+不提供任意 SQL、DDL、JOIN、函数表达式、存储过程、跨库事务、脚本执行、客户端建表；不承诺任意 JDBC 数据库都支持所有操作。驱动可连接且实际数据库支持标准操作时直接执行，无需先注册专门方言。
 
-因此需要部署一个受控的写入网关：
+## 2. 技术选择与关键决策
 
-- 接收 AI 平台 HTTP 节点的 POST；
-- 根据管理端配置的数据源，把最终列值写入 JDBC 目标库；
-- **字段映射、AI 转换都在平台前置节点完成**，网关不再做字段映射；
-- 支持管理后台登录、注册、数据源配置、连接测试；
-- 支持 future：管理后台可以上传 JDBC 驱动 jar，从而接入不同数据库；
-- 对接入格式可插拔：第一版只支持 JSON，后续可以增加 Excel 等输入格式；
-- 基本运行参数可配置：驱动 jar 存放路径、日志保留天数、文件上传限制、token 时长等；
-- 写入入口需要 token 授权；
-- 管理端需要登录认证，默认账号 `admin / admin`。
+沿用现有仓库声明的 Java17、Spring Boot、Vue3/Vite/Element Plus、Maven Wrapper。V1.0读取到 POM 声明 Boot4.2.1，但没有执行构建；实施者先核实依赖、实际 API 和测试基线，不凭蓝图猜测版本兼容性。
 
-### 1.1 当前 MVP 已具备
+数据面使用 Spring JDBC/JdbcTemplate 或 NamedParameterJdbcTemplate + HikariCP + 小型动态 SQL 生成器。标识符必须在元数据验证后生成，值必须参数化。
 
-- Spring Boot 4.2.1 / Java 17 后端；
-- 管理员登录（目前是 Spring Security 表单会话登录）；
-- 数据源 CRUD、连接测试、表清单读取；
-- API Key 管理：Key 绑定数据源和允许写入的表；
-- `POST /api/insert`：JSON、`insert_data`、参数化批量 INSERT；
-- 调用日志；
-- Vue 3 管理端：登录、数据源、API Key、调用日志。
+MyBatis 不作为数据面组件：动态表/列不能用参数占位符绑定，常规 MyBatis 写法需 `${}` 原文替换；多数据源下每源配置 SqlSessionFactory 增加生命周期负担；MyBatis 本身不会提供额外的元数据/权限验证。选择 JDBC 不会自动消除注入风险，验证规则仍必须实现。管理端固定表可选 MyBatis，首版不强制，不围绕它设计目标库。
 
-### 1.2 本次升级目标
-
-把当前固定实现升级为：
-
-1. **JDBC 驱动可插拔**：管理端能上传 jar、登记驱动类，数据源通过 JDBC URL 和驱动配置；
-2. **输入格式可插拔**：核心不依赖 JSON，注册的输入插件会出现在“接入能力/功能列表”；
-3. **认证升级**：Spring 拦截器 + Token（管理端 JWT，写入端 endpoint token），支持注册、默认 `admin/admin`；
-4. **配置中心**：大部分参数后台可配置，日志按保留天数清理；
-5. **保持写入链路的简单可靠**：不执行任意 SQL，继续使用参数化 INSERT。
-
-### 1.3 非目标
-
-- 不做字段映射 UI（映射在上游 AI 平台）；
-- 不做完整 ETL 调度平台；
-- 第一版不做多租户、复杂 RBAC、SSO；
-- 不做任意 SQL 模板执行；
-- 不把上传的 jar 当作安全沙箱（见风险章节）。
-
-### 1.4 主要角色
-
-- 管理员：登录管理端，上传驱动，配置数据源/端点/token/系统设置，查看日志；
-- AI 平台：通过 endpoint token 调用写入接口；
-- 运维：部署配置、目录权限、数据库账号、备份、HTTPS；
-- 开发：新增输入插件（如 Excel）。
-
----
-
-## 2. 术语
-
-- **JDBC Driver（驱动插件）**：一个 jar + 驱动类名，用于连接某类数据库。内置驱动（MySQL/StarRocks/H2）可在代码中，也允许后台上传。
-- **Data Source（数据源）**：一个具体的 JDBC 连接配置（驱动、URL、账号、密码、连接池参数）。
-- **Input Plugin（接入能力/输入处理器）**：把请求内容（JSON、Excel、将来其他格式）解析成统一的“行数据”的插件。首版内置 `json`。
-- **Ingest Endpoint（写入端点/对接点）**：一套写入配置：endpoint code、输入插件、数据源、允许写入的表、插件参数、启用状态。
-- **Ingest Token**：给 AI 平台调用的 token，绑定到某个 endpoint；与管理员登录 token 分开。
-- **System Config（系统配置）**：后台可改的运行参数，与部署级 bootstrap 配置分开。
-- **Ingest Log（调用日志）**：每次写入调用的结果、行数、耗时、错误等，按保留天数清理。
-
----
-
-## 3. 总体架构
-
-```
-                  ┌─────────────────────────────┐
-                  │ 001 AI 平台 HTTP 节点        │
-                  │ Authorization: Bearer <token>│
-                  └──────────────┬──────────────┘
-                                 │ POST /api/ingest/{endpointCode}
-                                 ▼
-                  ┌─────────────────────────────┐
-                  │ IngestTokenInterceptor       │ 校验 endpoint token
-                  └──────────────┬──────────────┘
-                                 ▼
-                  ┌─────────────────────────────┐
-                  │ IngestDispatcher             │ 按 endpoint.inputPlugin 选择插件
-                  └──────────────┬──────────────┘
-                                 ▼
-          ┌────────────────────────────────────────────┐
-          │ InputPluginRegistry                        │
-          │  ├─ JsonInputPlugin（内置）                │
-          │  ├─ ExcelInputPlugin（后续插件）           │
-          │  └─ 外部插件 jar（ServiceLoader）          │
-          └────────────────────┬───────────────────────┘
-                               │ ParsedInput{table, requestId, rows}
-                               ▼
-                  ┌─────────────────────────────┐
-                  │ Table/Column Validator +    │  用目标库 JDBC 元数据校验
-                  │ Transactional Batch Writer  │  参数化 INSERT，事务提交
-                  └──────────────┬──────────────┘
-                                 │
-             ┌───────────────────┼────────────────────┐
-             ▼                   ▼                    ▼
-      DataSourceRegistry   IngestLogRepository   SystemConfigService
-             │                   │                    │
-             ▼                   ▼                    ▼
-      DriverRegistry      Metadata DB          Metadata DB
-      + Hikari pools
-      + uploaded JDBC jars
-                                 
-Browser Admin SPA ──JWT──> AdminAuthInterceptor ──> /api/admin/**
-                      │
-                      └─ bcrypt 密码、JWT/refresh token
-```
-
-### 3.1 分层原则
-
-1. **控制面与数据面分离**
-   - 控制面：登录、用户、数据源、驱动、输入插件列表、endpoint、token、系统配置；
-   - 数据面：`/api/ingest/{endpointCode}` 的解析、校验、写入、日志。
-2. **输入格式与写入逻辑分离**
-   - 输入插件只负责“解析成行数据”；
-   - 表/列校验、类型转换、参数化 INSERT 是公共能力，所有插件复用。
-3. **连接驱动与业务连接配置分离**
-   - 驱动 jar 负责类加载；
-   - 数据源只保存 JDBC URL、账号、密码和连接池参数。
-4. **配置分层**
-   - 启动前必须知道的配置用 `application.yml`/环境变量；
-   - 运行期可调的配置存 `system_config` 表，由后台修改。
-5. **先单体，后拆分**
-   - 一个 Spring Boot 进程、一个元数据库；插件以 jar/模块方式加入，不先拆微服务。
-
----
-
-## 4. 技术栈与工程结构
-
-- Java 17
-- Spring Boot 4.2.1（当前仓库版本；注意 Jackson 3 的包名是 `tools.jackson.*`）
-- Maven
-- 元数据库：本地 H2；生产 MySQL 8
-- Spring JDBC + HikariCP + Flyway；不使用 JPA 管理动态目标库
-- 前端 Vue 3 + Vite + Element Plus
-
-### 4.1 推荐 Maven 结构
-
-```
-ai-ingest-gateway/
-  backend/                         Spring Boot 服务
-  ingest-plugin-api/               输入插件 SPI 接口（独立小模块）
-  backend/src/main/java/.../
-    auth/                          token、interceptor、user service
-    plugin/input/                  注册表、内置 JSON 插件
-    plugin/jdbc/                   驱动 jar 上传、加载、生命周期
-    datasource/                    数据源与连接池
-    endpoint/                      ingest endpoint / token
-    ingest/                        调度、解析结果、writer
-    config/                        配置服务、拦截器注册
-    log/                           调用日志与清理
-    common/                        异常、响应、工具
-  frontend/                        Vue 3 管理端
-  data/                            运行数据（gitignore）
-    ingest-meta.mv.db
-    target-demo.mv.db
-    plugins/jdbc/                  上传的 JDBC jar
-    plugins/input/                 外部输入插件 jar（后续）
-```
-
-> 如果暂时不想拆 Maven 多模块，可把 `ingest-plugin-api` 先放在 `backend` 的一个 package 中；但外部输入插件 jar 必须依赖一个独立的 API 包，推荐尽早建立该模块。
-
----
-
-## 5. 数据模型
-
-以下为生产 MySQL 兼容设计，本地 H2 `MODE=MySQL`。所有表由 Flyway 管理。
-
-### 5.1 用户与 token
-
-`sys_user`
-
-| 字段 | 说明 |
-|---|---|
-| id | 主键 |
-| username | 唯一 |
-| password_hash | BCrypt |
-| role | `ADMIN` / `USER` |
-| enabled | 是否启用 |
-| token_version | 密码修改/强制下线时递增，JWT 校验用 |
-| must_change_password | 首次登录/默认密码强制改密 |
-| created_at / updated_at | 时间 |
-
-`user_refresh_token`
-
-| 字段 | 说明 |
-|---|---|
-| id | 主键 |
-| user_id | 用户 |
-| token_hash | SHA-256，不存明文 |
-| expires_at | 过期时间 |
-| revoked_at | 撤销时间，可空 |
-| created_at | 时间 |
-
-### 5.2 驱动与文件
-
-`plugin_file`（通用文件元数据，也可只用于 JDBC jar）
-
-| 字段 | 说明 |
-|---|---|
-| id | 主键 |
-| kind | `JDBC_DRIVER` / `INPUT_PLUGIN` |
-| original_name | 上传文件名 |
-| stored_path | 服务端实际路径（相对/绝对均可，建议绝对） |
-| size_bytes | 大小 |
-| sha256 | 文件校验 |
-| uploaded_by | 管理员用户 id |
-| created_at | 上传时间 |
-
-`jdbc_driver`
-
-| 字段 | 说明 |
-|---|---|
-| id | 主键 |
-| code | 唯一，例如 `mysql`、`dm8` |
-| name | 显示名 |
-| driver_class | 实现 `java.sql.Driver` 的类名 |
-| jar_file_id | 关联 `plugin_file`；内置驱动可为空 |
-| version | 驱动版本 |
-| builtin | 是否内置 |
-| enabled | 是否启用 |
-| created_at / updated_at | 时间 |
-
-内置驱动建议 seeded：`mysql`、`starrocks`、`h2`（`builtin=true`，jar 为空）。
-
-### 5.3 数据源
-
-`data_source`
-
-| 字段 | 说明 |
-|---|---|
-| id | 主键 |
-| name | 唯一显示名 |
-| driver_id | 关联 `jdbc_driver` |
-| jdbc_url | 完整 JDBC URL，后台填写 |
-| username | 数据库账号 |
-| password_cipher | AES-GCM 密文 |
-| pool_max / pool_min | 连接池大小 |
-| connection_timeout_ms | 连接超时 |
-| validation_timeout_ms | 校验超时 |
-| enabled | 启用/停用 |
-| created_at / updated_at | 时间 |
-
-当前 MVP 的 `db_type`、`host`、`port`、`db_name` 可迁入 `jdbc_url`，不再作为核心字段；如果 UI 需要按类型生成 URL，可作为驱动上的可选模板。
-
-### 5.4 输入能力与写入端点
-
-`ingest_endpoint`
-
-| 字段 | 说明 |
-|---|---|
-| id | 主键 |
-| code | 唯一，URL 中使用，例如 `ai_score_write` |
-| name | 名称 |
-| input_plugin_code | `json` / `excel` / ... |
-| data_source_id | 目标数据源 |
-| allowed_tables | JSON 数组或 CSV，表名白名单 |
-| options_json | 插件参数（如 JSON root path、Excel sheet 等） |
-| enabled | 启用状态 |
-| created_at / updated_at | 时间 |
-
-`ingest_token`
-
-| 字段 | 说明 |
-|---|---|
-| id | 主键 |
-| endpoint_id | 所属 endpoint |
-| name | token 备注 |
-| token_hash | SHA-256，不存明文 |
-| token_prefix | 展示用前缀 |
-| expires_at | 可空 |
-| enabled | 启用状态 |
-| last_used_at | 最近使用时间 |
-| created_at / updated_at | 时间 |
-
-一个 endpoint 可以有多个 token，支持轮换和吊销。
-
-### 5.5 调用日志
-
-`ingest_log`
-
-| 字段 | 说明 |
-|---|---|
-| id | 主键 |
-| endpoint_id / token_id | 来源 |
-| input_plugin_code | 本次使用的输入类型 |
-| data_source_id / table_name | 目标 |
-| request_id | 请求 id（如平台运行 id） |
-| row_count / affected_rows | 行数 |
-| status | `SUCCESS` / `FAILED` |
-| error_code / error_message | 错误；message 截断 |
-| duration_ms | 耗时 |
-| file_name | Excel 等文件输入的文件名，可空 |
-| created_at | 时间 |
-
-索引：`(endpoint_id, created_at)`、`(created_at)`、`(request_id)`。
-
-### 5.6 系统配置
-
-`system_config`
-
-| 字段 | 说明 |
-|---|---|
-| config_key | 主键 |
-| config_value | 值 |
-| value_type | `STRING` / `INT` / `BOOL` / `JSON` |
-| group_name | 分组，如 `日志`、`存储`、`认证` |
-| description | 说明 |
-| restart_required | 是否重启生效 |
-| updated_by / updated_at | 修改人/时间 |
-
-可选：`admin_audit_log`（管理员操作：上传驱动、改配置、改 token、删数据源等），建议 P1 加。
-
----
-
-## 6. 认证与授权设计
-
-### 6.1 管理端登录
-
-- 默认管理员：`admin / admin`，首次启动 `sys_user` 为空时创建；
-- 密码用 BCrypt 存储；
-- 支持 `APP_ADMIN_USERNAME` / `APP_ADMIN_PASSWORD` 覆盖默认值；
-- **默认密码必须强制修改**：`must_change_password=true`；修改密码前，管理端接口（除改密、me、logout）返回 403 或前端强制跳改密页；
-- 管理端使用 JWT access token + refresh token：
-  - 登录：`POST /api/auth/login`，body 为 `application/x-www-form-urlencoded` 或 JSON（实现二选一，建议 JSON）；
-  - 返回 `{accessToken, refreshToken, expiresIn, user}`；
-  - access token：JWT（HS256，密钥从环境变量读取，不进数据库），默认 120 分钟；
-  - refresh token：随机 opaque token，SHA-256 存 `user_refresh_token`，默认 7 天，刷新时轮换；
-  - JWT claims：`sub(userId)`、`username`、`role`、`tv(tokenVersion)`、`jti`、`iat`、`exp`；
-  - 密码修改、账号禁用、全部登出时递增 `token_version`，使旧 access token 失效；refresh token 同时撤销。
-- 注册：
-  - `POST /api/auth/register`；由 `auth.registration.enabled` 控制，**默认关闭**，内网管理场景建议保持关闭；如产品确实需要开放注册，可将开关设为 true；
-  - 新用户默认角色 `USER`；如需审批，可增加 `auth.registration.approval-required`；
-  - 公开配置接口只暴露 registration 是否开启，不暴露敏感设置。
-- 登录安全：
-  - 登录失败次数/锁定时间可配置；
-  - 建议接入图形验证码或至少按 IP/用户名限流；
-  - 所有生产访问走 HTTPS；token 放 `Authorization: Bearer`，不放 URL。
-
-### 6.2 Spring 拦截器
-
-按需求使用 Spring MVC `HandlerInterceptor`，而不是依赖 Session：
-
-- `AdminAuthInterceptor`：拦截 `/api/admin/**`、`/api/auth/me`、`/api/auth/change-password`；
-  - 从 `Authorization: Bearer` 读取 JWT；
-  - 校验签名、过期时间、`token_version`、用户 enabled、角色；
-  - 校验通过后把用户上下文放入 request attribute / ThreadLocal；
-  - 失败返回 401/403 的统一 JSON；
-  - `afterCompletion` 清理 ThreadLocal。
-- `IngestTokenInterceptor`：拦截 `/api/ingest/**`；
-  - 读取 `Authorization: Bearer`（可兼容 `X-API-Key`）；
-  - 用 SHA-256 查 `ingest_token`，检查 enabled/expires/endpoint；
-  - 保存 `AuthenticatedEndpoint` 到 request attribute；
-  - 不读取或消费请求体，留给输入插件。
-- 公开/排除路径：`/api/auth/login`、`/api/auth/register`、`/api/auth/refresh`、`/api/auth/public-config`、静态资源。
-- 通过 `WebMvcConfigurer.addInterceptors` 注册，并设置 order。
-- **不要同时保留当前 Spring Security 的 `formLogin`/Session 认证**，否则两套认证链会冲突。若保留 Spring Security，可仅使用 `BCryptPasswordEncoder`，或把同一 TokenService 配到 Security Filter；本蓝图默认是拦截器方案。
-- 拦截器返回统一 JSON：`{"code":401,"message":"..."}`。
-
-### 6.3 写入端 token
-
-- 写入端使用 **opaque token**，不用 JWT；
-- 生成：`at_` + 24+ 字节随机数，仅创建/轮换时显示一次；
-- 存储 SHA-256 哈希和前缀；
-- 绑定 endpoint；请求路径中的 endpoint code 必须和 token 所属 endpoint 一致；
-- 支持启用/停用、过期时间、轮换、吊销、最近使用时间；
-- 请求头：`Authorization: Bearer <token>`；兼容 `X-API-Key: <token>` 便于现有 HTTP 节点配置；
-- 401 表示未认证/无效 token；403 表示 endpoint/token 不允许当前操作。
-
-### 6.4 用户管理（可选，P1）
-
-- 管理员列表、启用/禁用、重置密码、角色变更；
-- 若开放注册，必须能禁用/删除用户；
-- 不开放自删除最后管理员。
-
----
-
-## 7. 可插拔 JDBC 数据源
-
-### 7.1 后台“驱动管理”页面
-
-字段：
-
-- 名称、code、驱动类（`driver_class`）、版本、备注；
-- jar 文件上传；
-- 启用/停用、删除（被数据源引用时禁止删除）。
-
-上传流程：
-
-1. 仅 ADMIN；检查扩展名 `.jar`、文件大小、ZIP 文件头；
-2. 保存到配置的 `jdbc-driver` 目录，使用 UUID 文件名，防止路径穿越；
-3. 计算 SHA-256；可选扫描 `META-INF/services/java.sql.Driver` 自动提示驱动类；
-4. 校验 `Class.forName(driverClass, true, driverClassLoader)` 后是 `java.sql.Driver` 实例；
-5. 写 `plugin_file`、`jdbc_driver`；
-6. 加载失败时不保留半条记录，返回明确错误。
-
-### 7.2 驱动加载
-
-- 每个上传 jar 使用独立 `URLClassLoader`（parent 为应用类加载器）；
-- 不把驱动注册到全局 `DriverManager`（避免版本冲突和类加载器泄漏）；
-- 连接池使用该 Driver 实例创建连接。推荐实现一个轻量 `DriverDataSource implements javax.sql.DataSource`，内部调用 `driver.connect(url, props)`；Hikari 以 `setDataSource(...)` 方式使用；
-- 同一个 driver 的类加载器可复用；驱动版本更新/禁用/删除时，先关闭所有使用它的数据源连接池，再丢弃类加载器；
-- 内置驱动（MySQL/StarRocks/H2）走应用 classpath，不走上传加载；
-- 驱动加载失败或连接失败的错误信息要去敏（不含密码）。
-
-### 7.3 数据源
-
-- 选择驱动 + 填 JDBC URL、用户名、密码、连接池参数；
-- 测试连接：建立临时连接，返回数据库产品/版本，不返回连接串里的敏感信息；
-- 写入时用目标库 `ResultSetMetaData` 获取列名/类型，用 `DatabaseMetaData.getIdentifierQuoteString()` 获取标识符引用符，避免硬编码数据库类型；
-- 数据源密码用 AES-GCM 加密，主密钥从环境变量读取；
-- 连接池按 `data_source_id` 懒加载；更新/删除数据源时回收旧池；
-- 数据源停用后 endpoint 写入返回 403；
-- 连接测试使用与正式连接相同的驱动加载路径，确保“测试通过 = 真实可连”。
-
-### 7.4 风险声明
-
-上传 JDBC jar 并执行其代码等价于让上传者执行任意 Java 代码（RCE 等价）。必须：
-
-- 仅可信管理员能上传；注册默认关闭；
-- 文件存服务端受控目录，不放在 `static/`，禁止通过 HTTP 直接下载；
-- 校验 jar 大小/哈希/扩展名；可加病毒扫描/签名校验；
-- 生产更推荐驱动 jar 由运维预置到固定目录，后台只登记/选择；如果不需要动态上传，提供开关关闭上传或禁用上传接口。
-
----
-
-## 8. 可插拔输入格式（接入能力）
-
-### 8.1 SPI 接口（建议）
-
-独立模块 `ingest-plugin-api`：
-
-```java
-public interface IngestInputPlugin {
-    InputPluginDescriptor descriptor();
-    ParsedInput parse(InputParseContext context) throws InputParseException;
-}
-
-public record InputPluginDescriptor(
-    String code,              // json, excel
-    String displayName,
-    String version,
-    String description,
-    Set<String> contentTypes, // application/json, multipart/form-data
-    boolean supportsFile,
-    long maxBodyBytes,
-    String configSchemaJson   // 可选，给管理端渲染插件参数
-) {}
-
-public record InputParseContext(
-    String endpointCode,
-    String contentType,
-    Map<String, String> headers,
-    Map<String, String> formFields,
-    byte[] body,              // 或受控的 InputStream
-    String fileName,
-    String optionsJson,       // endpoint.options_json
-    int maxRows
-) {}
-
-public record ParsedInput(
-    String table,             // 本次目标表，可为空则用 endpoint 默认表
-    String requestId,
-    List<Map<String, Object>> rows
-) {}
-```
-
-约束：
-
-- 插件只负责解析，不连接业务库、不执行 SQL、不自行决定目标表白名单；
-- 返回的行数据最终仍由公共 Writer 校验表/列/类型；
-- 插件抛出的 `InputParseException` 是用户可读错误，不应包含堆栈/密钥；
-- 插件必须是线程安全的（Spring 单例）。
-
-### 8.2 内置 JSON 插件（第一版）
-
-- descriptor：`code=json`，`contentTypes=application/json`，`supportsFile=false`；
-- 解析请求体，要求 JSON 对象，读取：
-  - `table`（必填，必须在 endpoint 允许表中）；
-  - `requestId`（可选）；
-  - `insert_data`（对象或对象数组）。
-- 返回 `ParsedInput(rows)`；把 `insert_data` 的每一行转换为 `Map<String,Object>`；
-- 最大行数、最大请求字节数由系统配置控制；
-- 与当前 MVP 的请求契约保持兼容。
-
-### 8.3 Excel 插件（后续）
-
-- descriptor：`code=excel`，`contentTypes=multipart/form-data`，`supportsFile=true`；
-- 请求为 multipart：`file` 文件、`table`、`requestId`；
-- 解析第一张表/可配置 sheet，第一行作为列头，后续行转成 `Map`；
-- 单文件大小、行数、sheet 名由配置/插件 options 控制；
-- 依赖（例如 Apache POI）放在插件 jar 内或由插件模块声明；
-- 后续插件只需实现 SPI 并注册，不需要改 IngestDispatcher、Writer、日志模型。
-
-### 8.4 插件注册与“功能列表”
-
-- 内置插件用 Spring `@Component` 实现 `IngestInputPlugin`；
-- 外部插件 jar 放 `data/plugins/input/`，通过 `ServiceLoader<IngestInputPlugin>` 扫描；
-- 启动时扫描；新增 jar 后通常需要重启（后续可加管理员“刷新插件”按钮，需处理旧类加载器泄漏）；
-- `InputPluginRegistry` 汇总：
-  - `GET /api/admin/input-plugins` → 列表（code、名称、版本、描述、contentTypes、source=builtin/jar、是否可用）；
-  - 管理端“接入能力 / 功能列表”页面展示这些插件；
-  - endpoint 配置页面的“输入格式”下拉框来自该列表；
-  - 首版只显示/使用 `json`。
-- 输入插件 jar 上传 UI 不是 P0 必需；P0 允许运维把 jar 放入目录后重启。后续可复用 JDBC 驱动的上传/文件校验机制。
-
-### 8.5 Endpoint 解析流程
-
-```
-POST /api/ingest/{endpointCode}
-  Authorization: Bearer <ingest token>
-  Content-Type: application/json | multipart/form-data
-        │
-        ▼
-IngestTokenInterceptor：token → endpoint（并核对 code）
-        │
-        ▼
-InputPluginRegistry.get(endpoint.inputPluginCode)
-        │
-        ▼
-IngestInputPlugin.parse(...) → ParsedInput(table, requestId, rows)
-        │
-        ▼
-Writer：table 在 endpoint.allowed_tables 内？列合法？类型转换？
-        │
-        ▼
-目标库事务批量 INSERT；写 ingest_log；返回结果
-```
-
-- 请求的 content-type 与插件 descriptor 不匹配：返回 415；
-- 目标表字段映射仍由平台上游完成；服务只做列名校验/类型转换。
-
----
-
-## 9. 配置中心
-
-### 9.1 配置分层
-
-**启动级（application.yml / 环境变量）**
-
-这些配置在数据库连接和 Bean 初始化之前就需要：
-
-- `server.port`
-- 元数据库连接（生产 MySQL）
-- `app.security.jwt-secret`
-- `app.admin.username/password`（默认 admin/admin）
-- 存储根路径（建议 `APP_STORAGE_ROOT`）
-- 应用 profile
-
-**运行级（`system_config` 表，管理后台可改）**
-
-- 日志保留天数/清理批大小；
-- 驱动 jar 目录、输入插件目录（标记 `restartRequired`，修改后需重启；已有文件路径仍在记录中）；
-- 上传大小/扩展名限制；
-- 写入最大行数、请求体大小；
-- 登录失败锁定、注册开关；
-- token access/refresh TTL；
-- 插件扫描开关；
-- 未来 Excel 的文件限制等。
-
-> 敏感密钥（JWT secret、数据库密码、APP_CRYPTO_KEY）只从环境变量/部署密钥读取，不通过后台明文展示。
-
-### 9.2 建议配置项（默认值）
-
-| key | 默认 | 说明 |
+| 决策 | 选择与理由 | 代价/替代方案 |
 |---|---|---|
-| `storage.jdbc-driver-dir` | `data/plugins/jdbc` | 上传 JDBC jar 目录（restartRequired） |
-| `storage.input-plugin-dir` | `data/plugins/input` | 外部输入插件目录（restartRequired） |
-| `driver.upload.max-size-mb` | `50` | 单个 jar 上限 |
-| `driver.upload.allowed-ext` | `jar` | 允许扩展名 |
-| `log.ingest.retention-days` | `30` | 调用日志保留天数 |
-| `log.ingest.cleanup-cron` | `0 30 2 * * *` | 清理调度（可用固定 cron 或启动配置） |
-| `log.ingest.cleanup-batch-size` | `1000` | 批量删除大小 |
-| `log.audit.retention-days` | `90` | 审计日志保留天数（P1） |
-| `ingest.max-rows` | `1000` | 单次写入最大行数 |
-| `ingest.max-json-bytes` | `5242880` | JSON 请求体上限 |
-| `ingest.max-upload-bytes` | `52428800` | 文件上传上限（Excel 后续使用） |
-| `auth.registration.enabled` | `false` | 是否开放注册 |
-| `auth.registration.approval-required` | `true` | 注册后是否需管理员启用 |
-| `auth.access-token-ttl-minutes` | `120` | JWT 访问 token 时效 |
-| `auth.refresh-token-ttl-days` | `7` | refresh token 时效 |
-| `auth.login.max-failures` | `5` | 登录失败锁定阈值 |
-| `auth.login.lock-minutes` | `15` | 锁定时长 |
-| `auth.force-default-password-change` | `true` | admin/admin 首次必须改密 |
-| `plugin.input.scan-on-startup` | `true` | 启动扫描输入插件目录 |
+| ADR11 薄单体 | 一个后端、一套元数据库；模块分包 | 无独立扩缩容，避免微服务成本 |
+| ADR12 直接表请求 | token表白名单+元数据验证 | 首版没有字段/行隔离，授权账号需配合数据库最小权限 |
+| ADR13 基础SQL通用 | 元数据引用标识符、类型绑定 | 数据库不支持时返回能力或目标错误，不伪装兼容 |
+| ADR14 异步有界执行 | DeferredResult+独立有界执行器 | 需处理超时/取消竞态和异步上下文 |
+| ADR15 数据库负责竞争 | 不默认加JVM表锁 | 同行争用仍可能锁等待或死锁 |
+| ADR16 无首版强幂等 | requestId仅追踪 | 调用方承担重试判断，提交中断可能结果不确定 |
+| ADR17 输入插件绑定token | token保存input_plugin_code；endpoint可选作配置模板，创token时复制 | 客户端不能切换插件；修改模板不自动改变已发token |
+| ADR18 工作线程解析 | 准入前只做认证/请求头/Content-Type和有界原文接收；JSON解析、operation/table授权在工作线程 | 接收阶段要有独立并发/内存预算；格式错误可能排队后才返回 |
+| ADR19 两层并发 | 全局默认10、每数据源默认5；等待连接的任务计入执行并发 | 单数据源默认用不满全局；单源部署需同时调高单源并发和Hikari max |
+| ADR20 写入事务策略 | REQUIRE_TRANSACTION默认；ALLOW_NON_TRANSACTIONAL需管理员显式启用，且每请求仅一条DML | 非事务模式无回滚/原子性保证；响应和日志标记transactional:false |
 
-### 9.3 配置 API 与 UI
+## 3. 总体架构与模块
 
-- `GET /api/admin/settings`：按分组返回（敏感值掩码/不返回）；
-- `PUT /api/admin/settings`：批量更新；校验类型/范围；标记 restartRequired；
-- 管理端“系统设置”页按分组展示：存储、上传、日志、认证、写入限制；
-- 每次修改写 `admin_audit_log`（至少记录 key、旧值摘要、新值、操作人、IP）；
-- 日志清理：
-  - `@EnableScheduling`；每天按 cron 清理 `ingest_log` 超过保留天数的数据；
-  - 分批删除，避免长事务/锁表；使用 `(created_at)` 索引；
-  - 清理任务最好记录执行结果，管理端可见。
+```mermaid
+flowchart TD
+  AI[AI平台 HTTP节点] --> ENTRY[数据入口 /api/v1/data]
+  ENTRY --> AUTH[token初检/输入插件/Content-Type]
+  AUTH --> INTAKE[接收阶段: 有界并发/内存读取原始请求体]
+  INTAKE --> QUEUE[准入排队: 任务数+请求体字节数]
+  QUEUE --> WORK[数据执行线程]
+  WORK --> PARSE[工作线程解析JSON/operation/table/条件/元数据校验]
+  PARSE --> META[真实元数据/列和类型校验]
+  META --> SQL[标准SQL生成/参数绑定]
+  SQL --> POOL[Hikari目标连接]
+  POOL --> DB[(业务数据库)]
+  WORK --> LOG[调用日志]
+  UI[Vue后台] --> ADMIN[管理拦截器/API]
+  ADMIN --> CONTROL[驱动/数据源/token/插件/配置]
+  CONTROL --> STORE[(元数据库)]
+  LOG --> STORE
+```
 
----
+包职责：auth、driver、datasource、metadata、input、data、concurrency、config、audit、common。控制器不拼 SQL；输入插件不拿目标连接；执行器不处理登录。一个进程部署，生产元数据库 MySQL，H2仅开发；Flyway管理固定元数据表。
 
-## 10. 管理端页面
+链路：token/请求头/Content-Type初检→按实际读取字节有界接收原始请求体→有界准入（任务数+请求体字节）→工作线程重查撤销/配置状态→JSON解析与operation/table/条件校验→真实元数据校验→取执行连接→执行/事务→结果限制→日志→响应。元数据缓存未命中只在获准执行后取短连接，不在等待队列中占连接；排队期间不持有JDBC连接。
 
-1. **登录**：用户名/密码；开启注册时显示注册链接；默认账号提示（不展示密码）。
-2. **首次登录改密**：`must_change_password` 时强制跳转。
-3. **JDBC 驱动**：列表、上传 jar、登记驱动类、启用/停用、删除前检查引用。
-4. **数据源**：列表、新增/编辑、驱动选择、JDBC URL、账号密码、连接池参数、测试连接、读取表清单。
-5. **接入能力（功能列表）**：展示已注册输入插件（code/名称/版本/来源/Content-Type/是否可用）；首版显示 JSON。
-6. **写入端点**：列表、新增/编辑、输入格式下拉（来自功能列表）、数据源、允许表、插件选项、Token 管理（创建/轮换/停用/吊销/显示一次）。
-7. **调用日志**：分页、按 endpoint/status/requestId/时间筛选、耗时/错误详情。
-8. **系统设置**：分组配置、校验、restartRequired 标记。
-9. **用户管理**（P1）：管理员/普通用户列表、启用/禁用、重置密码。
+客户端断开、排队过期、停机取消和任务启动必须原子竞争；只有成功取得“开始执行权”的任务可访问目标库。排队任务不自动沿用已撤销token权限。
 
-所有管理端 API 走 JWT token；前端 401 时先尝试 refresh，失败后回登录页。
+## 4. 权限、认证与注册
 
----
+数据token保存 data_source_id、allowed_tables、allowed_operations、input_plugin_code、enabled、expires_at；明文只创建/轮换时展示一次，随机生成，只存哈希及前缀。`input_plugin_code` 默认 `json`；服务在认证后按 token 选择输入插件，客户端不能通过请求参数切换插件。Content-Type 与所选插件不匹配返回 415 UNSUPPORTED_MEDIA_TYPE。token不能切换数据源。表白名单保存 catalog/schema/table 的规范对象，不使用任意匹配通配符；请求字符串只解析为合法表标识，不作为SQL片段。
 
-## 11. 对外接口约定
+请求可用简单 table，schema/catalog需要时使用独立可选字段；同名表歧义返回400。白名单和真实元数据必须定位同一物理对象，大小写遵守驱动元数据规则，不能一律小写造成越权。endpoint 仅作为可选的配置模板：创建 token 时从 endpoint 复制输入插件、数据源、允许表和允许操作等配置，token 可独立编辑并保存 `source_endpoint_template_id` 以便审计；运行期只以 token 配置为准，修改 endpoint 不自动改变已发 token。不要求建立 endpoint/resource 才能发 token。输入插件的支持操作必须覆盖 token 的允许操作；不满足时创建或更新 token 返回 400。
 
-### 11.1 认证
+首版没有字段/行授权，所有允许表内的真实普通列在类型可处理时可用；数据库账号按实际需要授予 SELECT/INSERT/UPDATE/DELETE，禁止DDL及高权限。此限制在管理界面明确提示。
 
-| 方法 | 路径 | 说明 |
+管理端使用 Spring HandlerInterceptor + TokenService；JWT access默认30分钟，随机refresh默认7天；校验角色、用户启停、token_version；管理API仅ADMIN可写。清除旧formLogin/Session冲突。令牌库、密码哈希、凭据加密复用成熟实现，密钥仅部署注入。
+
+refresh以HttpOnly/Secure/SameSite cookie保存，access在浏览器内存；refresh/logout校验Origin和CSRF；开发HTTP例外只在dev配置。刷新事务内单次消费并轮换；密码修改、账号停用、强制下线撤销刷新令牌并使旧access失效。异步线程显式传递不可变用户/token上下文，不依赖请求线程ThreadLocal；完成后清理。
+
+空库创建默认admin/admin并强制首次改密；生产用环境变量覆盖；旧库升级不重置现有密码。首次改密前只允许me、改密、logout。
+
+注册必须实现：`GET /api/auth/public-config` 返回 registrationEnabled；前端登录页仅在true时展示注册链接，`/register`页面在false时显示“注册未开放”并禁止提交；`POST /api/auth/register`在false时返回403 REGISTRATION_DISABLED。true时验证用户名唯一/密码要求，新用户为USER，无管理配置和数据调用权限。默认false；已注册用户的登录不因注册关闭而关闭。
+
+## 5. 数据模型与控制面
+
+固定表建议如下；可复用现有表，避免为了命名整库重写。id API序列化为字符串，时间UTC。编辑配置用version防止覆盖，冲突409。
+
+| 表 | 核心内容 |
+|---|---|
+| sys_user | username唯一、password_hash、role、enabled、must_change_password、token_version |
+| user_refresh_token | user_id、token_hash唯一、family_id、到期/消费/撤销时间 |
+| plugin_file | 原名、受控路径、大小、哈希、上传者、状态 |
+| jdbc_driver | code、driver_class、file_id、builtin、enabled、版本 |
+| data_source | driver_id、jdbc_url、账号、加密密码、池参数、write_policy（REQUIRE_TRANSACTION/ALLOW_NON_TRANSACTIONAL）、可选能力声明、时区、enabled、version |
+| endpoint_template | 可选的token配置模板：code、name、data_source_id、input_plugin_code、允许表JSON、允许操作JSON、默认限额、启停、version |
+| api_token | data_source_id、input_plugin_code、name、哈希/前缀、允许表JSON、允许操作JSON、期限、启停、撤销、source_endpoint_template_id（可选） |
+| system_config | key/value/type、描述、restart_required、version、updated_by |
+| data_call_log | traceId/requestId、tokenId、数据源、物理表、operation、状态、输入/返回/影响数量、transactional、排队/执行耗时、sqlState/vendorCode、脱敏错误、时间 |
+| admin_audit_log | 操作者、动作、对象、脱敏变更摘要、结果、时间 |
+| cleanup_run | 清理开始/结束、数量、状态、安全错误 |
+
+不新增resource、rowPolicy和request_execution表；新增可选的endpoint_template，仅作为创建token的配置模板，运行时不读取。日志索引(created_at,id)、(request_id)、(data_source_id,created_at)；token_hash唯一。删除驱动检查数据源引用，删除数据源检查token引用，返回409；撤销token保留记录。日志保留对象名称快照，不随配置删除级联丢失。
+
+控制面API：登录/refresh/logout/改密/注册/me/public-config；`/api/admin/jdbc-drivers`列表/详情/新增/编辑/删除，`/upload`上传；`/datasources` CRUD、`/test`测试、`/{id}/tables`及表列元数据；`/tokens` CRUD/rotate（DELETE是撤销）；`/endpoint-templates`可选CRUD；`/input-plugins`功能列表；`/settings` GET/PUT；`/logs`、`/audit-logs`、`/cleanup-runs` GET；用户列表/启停/重置密码。列表默认20最大100，排序过滤白名单。
+
+页面必须对应：登录、注册、首次改密、驱动、数据源/连接测试/表列浏览/write_policy、token（输入插件、允许表与操作、可选模板）、可选endpoint模板、输入功能列表、设置、调用日志、审计、用户。删除检查引用，token一次展示；密码修改显式KEEP/REPLACE，列表不返回密文或明文。
+
+## 6. 基础CRUD契约
+
+统一 `POST /api/v1/data`。理由：单一路由便于HTTP节点配置，版本隔离旧数值响应；operation显式决定动作，POST可传结构化查询条件，不强制每操作建端点。`Authorization: Bearer <data token>`，JSON；requestId可选，仅追踪，同ID不去重。
+
+### INSERT
+
+```json
+{"requestId":"run-1","operation":"INSERT","table":"ai_score","rows":[{"user_id":"1001","score":"92.5","summary":"测试"}]}
+```
+
+```json
+{"code":"OK","message":"ok","traceId":"t1","requestId":"run-1","data":{"operation":"INSERT","table":"ai_score","inputRows":1,"affectedRows":1,"transactional":true}}
+```
+
+rows非空数组，最多1000，首版同字段集合；可空null与省略列使用默认值严格区分；生成列/未知列拒绝；检查必填列。默认事务模式下，一个请求一个目标事务，全成或全回滚；`ALLOW_NON_TRANSACTIONAL` 模式下每请求只允许单行 INSERT，且不承诺回滚/原子性。不做upsert。批处理无法确定影响数时 affectedRows=null、affectedRowsReliable=false，不虚报。写响应中的 `transactional` 反映实际执行是否在事务保证下完成。
+
+### SELECT
+
+```json
+{"operation":"SELECT","table":"ai_score","columns":["user_id","score"],"where":[{"column":"user_id","op":"in","values":["1001","1002"]}],"limit":100}
+```
+
+```json
+{"code":"OK","message":"ok","traceId":"t2","requestId":"generated-2","data":{"operation":"SELECT","table":"ai_score","rows":[{"user_id":"1001","score":"92.5"}],"returnedRows":1,"truncated":false}}
+```
+
+columns必填非空，不接受`*`、函数、表达式。where可省略；limit默认100最大1000，读取limit+1判定truncated并仅返回limit行。通过JDBC setMaxRows和应用读取上限双重约束，不宣称数据库一定能避免全扫描。首版无offset/page/count/sort；返回顺序无保证。需要真正分页/排序时P1增加能力适配，提交这些未支持参数返回400 UNSUPPORTED_PARAMETER，不能静默忽略。
+
+### UPDATE
+
+```json
+{"operation":"UPDATE","table":"ai_score","values":{"score":"95"},"where":[{"column":"user_id","op":"eq","value":"1001"}]}
+```
+
+```json
+{"code":"OK","message":"ok","traceId":"t3","requestId":"generated-3","data":{"operation":"UPDATE","table":"ai_score","affectedRows":1,"affectedRowsReliable":true,"transactional":true}}
+```
+
+values非空，只允许真实可写列，生成列拒绝；首版拒绝修改真实主键列以降低风险。where必须非空，支持条件批量操作，不要求完整主键；0行影响正常返回OK。驱动返回值未变更/匹配行数的差异写入数据源说明，不统一伪造matchedRows。
+
+### DELETE
+
+```json
+{"operation":"DELETE","table":"ai_score","where":[{"column":"user_id","op":"eq","value":"1001"}]}
+```
+
+```json
+{"code":"OK","message":"ok","traceId":"t4","requestId":"generated-4","data":{"operation":"DELETE","table":"ai_score","affectedRows":1,"affectedRowsReliable":true,"transactional":true}}
+```
+
+物理删除；非空where必需。首版没有自动软删，没有expectedAffectedRows/行数预检查平台。非空条件仍可能匹配大量行，管理员必须明确允许表及数据库权限；不能声称非空条件等于单行安全。
+
+### 简单where规则
+
+where为非空叶子数组时所有项AND连接；支持eq(value)、in(values非空)、isNull、isNotNull；UPDATE/DELETE不接受缺失、null、空数组；SELECT允许缺失或空数组表示无筛选。eq不允许null，in不允许空/null元素。最多20项，每个in最多100值，总参数≤500；所有列按真实元数据验证。拒绝原始字符串where、OR/NOT/嵌套、函数、SQL片段及未知op。客户端列清单仅选择提示，不定义列或类型。
+
+绑定按真实JDBC类型转换，数值检查范围/精度，时间按数据源时区；大整数/DECIMAL结果用字符串避免精度丢失。首版复杂/二进制/LOB类型明确返回422 TYPE_UNSUPPORTED，不直接序列化JDBC对象。
+
+## 7. 元数据、通用SQL和能力边界
+
+用DatabaseMetaData获取表、列、类型、主键、标识符引用符及大小写规则。请求catalog/schema/table按独立段定位真实对象，禁止直接拼接客户端路径。没有有效引用符时，仅对元数据验证通过且符合严格简单标识符规则的名称生成SQL；需要引用的特殊名返回422 IDENTIFIER_UNSUPPORTED。
+
+生成标准 INSERT INTO、SELECT列 FROM、UPDATE SET WHERE、DELETE FROM WHERE；所有值占位绑定，表列只能来自已验证元数据。不要求为任意已登记驱动先开发方言。缓存默认60秒，按数据源配置版本分区；表变化失效并返回422 SCHEMA_CHANGED，不悄悄扩大权限。
+
+| 能力 | 首版处理 |
+|---|---|
+| 标准CRUD | 验证后直接执行；数据库不接受标准语法时返回脱敏TARGET_SQL_ERROR，不虚构支持 |
+| 事务 | 默认 `REQUIRE_TRANSACTION`：写操作检查 supportsTransactions 及实际表/引擎的事务保证，不确定时返回 422 TRANSACTION_UNSUPPORTED；管理员可显式设置 `ALLOW_NON_TRANSACTIONAL`，允许数据库支持的基础单 DML 写入，但不承诺回滚/请求原子性；SELECT 不依赖事务支持 |
+| 批处理 | 驱动不支持batch时同事务逐条INSERT；无事务时拒绝多行写，不伪装原子 |
+| 可靠计数 | 无法保证则null/false；需要计数保证的后续功能返回422 AFFECTED_ROWS_UNSUPPORTED |
+| 分页/行锁SQL | 首版不自动生成；请求高级能力返回422 CAPABILITY_UNSUPPORTED或未支持参数400 |
+| 语句取消/超时 | 尽力使用驱动timeout/cancel，配socket timeout；无法保证立即终止，不能把HTTP超时当回滚成功 |
+
+高级能力按探测结果及受控管理员声明记录，不建立“必须先内置认证才准CRUD”的门槛；声明不能使数据库实际不支持的事务凭空可用。没有事务保证的写操作默认拒绝（`REQUIRE_TRANSACTION`），而不是默默降级 autoCommit；仅当管理员在数据源上显式选择 `ALLOW_NON_TRANSACTIONAL` 且确认风险后，才允许该数据源的基础写入，并必须按非事务模式限制单请求 DML 数量、在响应/日志标记 `transactional:false`。这是原子性策略声明，不是方言认证；不能仅凭 JDBC 的 supportsTransactions 认定具体表/引擎一定支持事务。
+
+## 8. 并发准入、队列与线程
+
+### 8.1 全局有界模型
+
+数据执行最大并发默认10；等待任务总容量默认100；排队期限默认30秒；队列同时限制任务数和原始请求体总字节（排队总预算默认64MiB，单请求体默认5MiB）。所有数据入口（含兼容入口）共用同一准入，管理API不进入。队列满立即429 DATA_QUEUE_FULL；等待超时429 DATA_QUEUE_TIMEOUT；均返回Retry-After，默认1秒/可配置。客户端实际重试须结合操作与是否开始执行，不能无条件重放变更。
+
+推荐 DeferredResult + 有界调度器/ThreadPoolExecutor等价实现。Tomcat只在准入前检查请求头/token/Content-Type、按实际读取字节有界接收原始请求体并提交异步任务，返回DeferredResult后释放请求线程；完整JSON解析、operation/table授权、条件与元数据校验都在工作线程（线程名前缀 `data-exec-`）中执行，完成后异步dispatch响应。禁止commonPool、无界executor、CallerRunsPolicy把数据执行回退到Tomcat线程。
+
+线程池解决容量和等待，不解决同行竞争。若改用请求线程submit后Future.get，排队请求仍占Tomcat线程，必须重新核算Tomcat maxThreads和管理预留容量；首版推荐方案不采用此模式。
+
+接收阶段必须有独立的有界并发与内存预算（配置项 `data.intake.max-concurrent` / `data.intake.memory-mb`），按实际读取字节计量，不能只信 Content-Length；达到单请求或总接收预算返回 413/429。读取完成只把有界的原始请求体放入队列，不在 Tomcat 线程做完整 JSON 解析；队列同时限制任务数、请求体字节数和排队内存，任一达到上限都拒绝。准入后在工作线程内解析 JSON，再校验 operation/table/条件/元数据；格式错误可能排队后才返回，这是明确取舍。禁止为了排队把请求体无界缓存。简单 token/Content-Type 检查在提交前进行，数据库元数据访问在获准执行后。
+
+### 8.2 单源并发与连接池对齐
+
+全局10、每数据源默认5、每目标Hikari max默认5/min0；元数据库池独立默认5。单源并发≤该源Hikari最大值；所有源实际执行并发之和≤全局10。只有一个数据源时默认最多同时执行5个，其余排队；两个数据源各执行5个时可同时用满全局10；更多数据源共享全局10。单源默认不保证用满全局容量；单源部署可把该源并发和 Hikari max 一起调到10。连接仅在执行时获取，排队不持有目标JDBC或元数据连接；工作线程中等待连接的任务也计入执行并发。
+
+采用有界公平调度：等待队列总数100，调度器在空闲执行槽存在且相应数据源许可可用时取任务；饱和数据源的任务不占worker等待许可，允许其他源进展；同源尽量FIFO，不承诺全局严格FIFO。必须避免先取全局worker再无限等单源信号量造成队头阻塞。简单ThreadPoolExecutor若不能满足此规则，需增加有界源准入调度，不得另建无界二级队列。
+
+连接获取超时默认3秒，语句10秒；执行预算15秒，与排队30秒分开计时。HTTP异步总超时建议50秒（30+15+响应余量），反向代理超时更长。客户端断开时未开始任务取消并移出队列；已开始任务尽力取消，提交结果可能不确定。
+
+Tomcat maxThreads初始建议100，连接/accept队列和入口速率同样有界；异步请求仍占连接、内存和部分容器资源。管理不共享数据执行池并不代表绝对资源隔离：共享CPU、Tomcat和元数据库仍可能受影响，需通过负载验收。必要时后续独立管理连接器/实例，不伪称已隔离。
+
+### 8.3 配置变更与优雅停机
+
+并发数、单源许可、排队超时支持在线变更：降低并发不终止在途请求，新启动数受新上限控制，待自然回落；增加在硬上限内立即生效。排队超时按入队快照计算，不追溯修改。队列容量/内存预算、Tomcat参数首版重启生效，UI标记清楚；不得无损动态缩队列的假承诺。
+
+Hikari max变更受单源并发校验；若更换池，旧池停止新租约，完成在途后关闭，禁止中途换连接。数据源停用后取消未开始任务，新请求503，执行中的事务自然收尾。
+
+停机先停止数据准入，新请求503 SERVICE_DRAINING；未开始队列任务返回503并释放引用；等待在途最多30秒，随后尽力cancel/关闭，记录无法确认提交结果；不宣称强制关闭等于回滚。管理停机阶段可读健康/状态但不得继续变更执行配置。容器终止宽限期必须大于drain预算。
+
+指标：全局/单源active、intake_active/intake_memory、queue_size、queue_wait_ms、queue_memory、rejected_total（intake/queue full/timeout/memory）、executed_total、execution_ms、连接活跃/等待、lock_timeout/deadlock、cancel、shutdown剩余任务。标签不使用requestId或SQL。
+
+## 9. 同表并发、事务与锁
+
+默认不加JVM级表锁。INSERT并发交给数据库事务、唯一约束和索引；同表插入不被Java全局表锁串行化，重复键按目标错误返回。`ALLOW_NON_TRANSACTIONAL` 模式下只允许单行 INSERT；数据库仍负责单条语句和约束行为，但网关不承诺跨语句或跨请求原子性。
+
+默认事务模式下，UPDATE/DELETE按结构化条件在事务内执行，数据库行锁/锁等待决定竞争；不预先COUNT再跨事务修改。条件更新可携带已知版本字段eq，例如where=[id eq,version eq]并在values显式写入新version，影响0行可由业务判冲突；首版不自动识别/递增版本，也不把所有0行都判409。非事务模式只允许一次条件 UPDATE/DELETE，没有回滚保证，条件仍可能影响多行。
+
+若业务需读改写保护，优先数据库乐观锁或受支持的SELECT FOR UPDATE；首版API不提供跨HTTP事务或通用读改写锁。此类需求P1专门设计，不能用synchronized/ReentrantLock假装数据库一致性。
+
+应用表级锁仅P1单实例按需串行化/限流选项，不能跨实例、不是正确性保证。多实例共用目标库时同行正确性仍由数据库约束/事务保证；本地并发10是每实例上限，并非集群总上限。需要全局限流/串行化时使用数据库能力或另行设计，否则明确不支持该保证。
+
+### 9.1 数据源写入策略
+
+| 策略 | 行为 |
+|---|---|
+| `REQUIRE_TRANSACTION`（默认） | 无法确认事务保证时拒绝写入，返回 422 `TRANSACTION_UNSUPPORTED` |
+| `ALLOW_NON_TRANSACTIONAL`（管理员显式启用） | 允许数据库支持的基础写入，但不承诺回滚或请求原子性 |
+
+- 非事务模式首版每请求只允许一条 DML：单行 INSERT，或一次条件 UPDATE/DELETE；拒绝多行 INSERT，返回 422 `ATOMIC_BATCH_UNSUPPORTED`。条件 UPDATE/DELETE 仍可能影响多行，不能因此宣称原子。
+- 非事务模式响应和日志必须标记 `transactional:false`；发生中断/超时时明确提示可能部分生效或结果不确定，网关不自动重试。
+- 管理员在数据源上启用该模式时必须显式确认风险；不能仅凭 JDBC 的 supportsTransactions 判断具体表/引擎一定支持事务。
+- 事务模式每请求一个目标本地事务，异常 rollback；commit 网络中断或超时可能结果不确定，返回 503 `TARGET_RESULT_UNCERTAIN`（可返回时），服务端完整记录 trace。
+- 首版不建请求状态机/人工核对UI，requestId不防重，网关不自动重试写操作。客户端应通过业务唯一键/查询核实后决定重试；SELECT可按策略重试。目标提交与日志写入不原子，日志失败不谎称目标写入回滚。
+
+## 10. 驱动、输入插件与生命周期
+
+驱动上传仅ADMIN：限制50MiB、jar扩展与归档结构、服务端随机文件名、哈希、受控路径、禁止路径穿越与静态目录、临时文件补偿清理；加载检查Driver接口。JAR执行等价代码执行，校验不是沙箱，必须可信来源；JDBC URL也可访问网络，部署限制网段与数据库账号权限。
+
+每版本受控类加载器，避免DriverManager全局泄漏；删除/替换先排空关联池，释放连接与加载器；被引用驱动不允许删除。配置更新先验证新连接，再发布，失败保留旧配置；数据源密码加密，主密钥外置，错误/响应不回显。
+
+InputPlugin SPI保留descriptor与parse：descriptor含code/version/contentTypes/operations/source，parse只把受限输入转为DataRequest，不执行SQL/授权/字段映射。InputPluginRegistry提供功能列表，JSON是首版唯一内置实现并支持四操作。运行期由认证后的 token.input_plugin_code 选择插件，客户端不能通过请求参数切换；Content-Type 必须与插件匹配（否则415），插件支持的operations必须覆盖token允许操作，创建/更新token时校验。
+
+`GET /api/admin/input-plugins`返回列表，后台展示已安装能力；不能展示尚未安装的Excel为可用。首版无外部输入插件jar后台上传，也不扫描外部目录。P1先实现独立SPI API包、版本检查、ServiceLoader目录加载：运维放受控目录+重启；之后可增后台上传入口，仍按可信代码处理。JDBC驱动上传与输入插件上传是不同功能，页面不可混淆。
+
+## 11. 错误、日志与脱敏
+
+```json
+{"code":"TARGET_CONSTRAINT_VIOLATION","message":"目标数据库约束冲突：重复键值已隐藏","traceId":"t5","requestId":"run-5","sqlState":"23000","vendorCode":1062}
+```
+
+| HTTP | code | 场景 |
 |---|---|---|
-| POST | `/api/auth/login` | 登录，返回 access/refresh token |
-| POST | `/api/auth/refresh` | 刷新 access token（轮换 refresh） |
-| POST | `/api/auth/logout` | 撤销 refresh token，必要时递增 token_version |
-| POST | `/api/auth/register` | 注册（受配置开关控制） |
-| GET | `/api/auth/me` | 当前用户（需要 token） |
-| POST | `/api/auth/change-password` | 修改密码（需要 token） |
-| GET | `/api/auth/public-config` | 返回 registrationEnabled 等公开配置 |
+| 400 | VALIDATION_ERROR/WHERE_REQUIRED/UNKNOWN_COLUMN | 非法请求、缺条件、未知字段 |
+| 401/403 | UNAUTHENTICATED/FORBIDDEN/REGISTRATION_DISABLED | 认证/授权/关闭注册 |
+| 409 | VERSION_CONFLICT/TARGET_CONSTRAINT_VIOLATION/TARGET_DEADLOCK | 管理版本、约束、数据库死锁 |
+| 413/415 | PAYLOAD_TOO_LARGE/UNSUPPORTED_MEDIA_TYPE | 大小或格式 |
+| 422 | TRANSACTION_UNSUPPORTED/ATOMIC_BATCH_UNSUPPORTED/TYPE_UNSUPPORTED/CAPABILITY_UNSUPPORTED | 能力无法提供 |
+| 429 | DATA_INTAKE_BUSY/DATA_INTAKE_MEMORY_LIMIT/DATA_QUEUE_FULL/DATA_QUEUE_TIMEOUT/DATA_QUEUE_MEMORY_LIMIT | 接收/准入失败，附Retry-After |
+| 502 | TARGET_SQL_ERROR | 其他数据库执行错误 |
+| 503 | DATASOURCE_UNAVAILABLE/CONNECTION_POOL_TIMEOUT/SERVICE_DRAINING/TARGET_RESULT_UNCERTAIN | 不可用/容量/不确定提交 |
+| 504 | TARGET_TIMEOUT/TARGET_LOCK_TIMEOUT | 执行或数据库锁等待超时 |
+| 500 | INTERNAL_ERROR | 非预期服务错误 |
 
-### 11.2 管理 API（需要管理端 JWT）
+sqlState/vendorCode来自根SQLException，非数据库错误为null；根据SQLState与已知驱动错误映射，未知错误不猜具体原因。message保留可读数据库诊断但过滤值、SQL片段、URL和凭据；不能直接输出getMessage。未知格式采用安全概括并提示traceId，保留sqlState/vendorCode。
 
-- `GET/POST /api/admin/jdbc-drivers`
-- `POST /api/admin/jdbc-drivers/upload`（multipart：file、name、code、driverClass、version）
-- `PUT/DELETE /api/admin/jdbc-drivers/{id}`
-- `GET/POST /api/admin/datasources`
-- `PUT/DELETE /api/admin/datasources/{id}`
-- `POST /api/admin/datasources/test`
-- `GET /api/admin/datasources/{id}/tables`
-- `GET /api/admin/input-plugins`
-- `GET/POST /api/admin/endpoints`
-- `PUT/DELETE /api/admin/endpoints/{id}`
-- `POST /api/admin/endpoints/{id}/tokens`
-- `PUT/DELETE /api/admin/tokens/{id}`
-- `GET /api/admin/logs`
-- `GET/PUT /api/admin/settings`
-- 用户管理接口（P1）
+“完整错误”写受访问控制的服务端诊断日志：异常类型、完整异常链、堆栈、sqlState/vendorCode、traceId；其中密码/token/连接串敏感字段及驱动异常附带的完整SQL/载荷仍须清洗，禁止以完整错误为由泄露秘密。审计表存安全摘要，不把原始堆栈返回后台普通列表。
 
-### 11.3 写入 API
+调用日志默认不存完整请求或结果；记录排队失败/耗时、接收/解析选项、执行结果、数量、是否事务保证（transactional）、事务模式/非事务模式。有效token请求的拒绝可记录受限摘要；无效token日志限流采样。保留清理分批执行，任务失败不影响下轮；日志失败告警，不能更改已提交业务结果。
 
-```http
-POST /api/ingest/{endpointCode}
-Authorization: Bearer <ingest token>
-Content-Type: application/json
+## 12. 配置清单
 
-{
-  "requestId": "run-20261221-0001",
-  "table": "ai_score_write",
-  "insert_data": [
-    {"user_id": 1001, "score": 92.5, "summary": "测试数据"}
-  ]
-}
-```
+启动配置：元数据库与密钥、storage.root、端口/profile、生产初始凭据、可信代理。运行设置仅白名单key，类型/范围校验后版本化发布；敏感值不进入UI。
 
-成功：
+| 配置 | 默认 | 生效 |
+|---|---|---|
+| auth.registration.enabled | false | 即时影响接口与页面 |
+| auth.access-ttl-minutes/refresh-ttl-days | 30/7 | 新令牌 |
+| auth.login.max-failures/lock-minutes | 5/15 | 即时 |
+| data.execution.max-concurrency（新增） | 10 | 动态，范围1–100 |
+| data.execution.queue-capacity（新增） | 100 | 重启，范围0–1000；0表示不排队 |
+| data.execution.queue-timeout-seconds（新增） | 30 | 新入队，范围1–120 |
+| data.execution.queue-memory-mb（新增；排队原始请求体总字节预算） | 64 | 重启 |
+| data.intake.max-concurrent（新增；接收请求体并发） | 20 | 动态，新请求；范围1–100 |
+| data.intake.memory-mb（新增；接收阶段原始请求体内存预算） | 64 | 重启 |
+| data.execution.retry-after-seconds（新增） | 1 | 即时 |
+| datasource.default-concurrency（新增） | 5 | 新数据源；现有逐源编辑 |
+| datasource.pool-max/pool-min | 5/0 | 按源校验并安全更新 |
+| datasource.connection-timeout-ms | 3000 | 新池或安全更新 |
+| data.statement-timeout-seconds | 10 | 新执行 |
+| data.execution-budget-seconds（新增） | 15 | 新执行；非强制回滚保证 |
+| server.async-timeout-seconds（新增） | 50 | 重启 |
+| server.tomcat.max-threads（新增设计项） | 100 | 映射实际版本配置，重启 |
+| data.shutdown-drain-seconds（新增） | 30 | 新停机流程 |
+| data.max-json-bytes/max-insert-rows | 5242880/1000 | 新请求，代理与容器硬限制对齐 |
+| data.select.default-limit/max-limit/max-response-bytes | 100/1000/5242880 | 新请求 |
+| metadata.cache-ttl-seconds | 60 | 新缓存 |
+| driver.upload.max-size-mb | 50 | 与multipart/代理限制对齐 |
+| log.call.retention-days/audit.retention-days | 30/90 | 下次清理 |
+| cleanup.batch-size/schedule | 1000/UTC02:30 | 批量动态、调度首版重启 |
+| storage.jdbc-dir | root下plugins/jdbc | 重启，不自动搬文件 |
 
-```json
-{"code":0,"message":"ok","requestId":"run-20261221-0001","table":"AI_SCORE_WRITE","rows":1,"affected":1}
-```
+首版移除request.retention-days、resource/rowPolicy配置、强幂等/核对设置。单源并发、全局并发、Hikari和内存限额必须交叉校验。执行预算≤HTTP总预算−排队预算−响应余量；超时数值不是终止数据库的保证。数据源 `write_policy` 默认 `REQUIRE_TRANSACTION`，只能逐源由管理员显式改为 `ALLOW_NON_TRANSACTIONAL`，切换时强制风险确认，不提供全局默认放开非事务模式。
 
-错误统一：
+## 13. 运维、兼容与简单迁移
 
-```json
-{"code":400,"message":"错误原因","requestId":"..."}
-```
+单实例作为首版推荐部署，HTTPS代理、持久化目录、独立目标库最小权限账号。live检查进程，ready检查元数据库和必需组件，目标库健康按源单独展示。备份元数据库/插件目录/密钥并做恢复演练；目标业务库备份由其运维负责。
 
-HTTP 状态：400 参数/格式错误，401 token 无效，403 endpoint/token 禁止/表不允许，404 endpoint 不存在，413 超限，415 Content-Type 与插件不匹配，500 内部错误。
+保留POST `/api/insert`、X-API-Key、insert_data对象/数组与旧数值code响应；内部适配INSERT，进入同一有界队列、授权和元数据路径。历史key迁移/沿用其数据源和表范围，允许操作仅INSERT；哈希不能还原明文，算法变化需重发。旧requestId继续仅追踪。
 
-Excel（后续插件）：
+迁移只做必要增量：备份→核对Flyway历史→新增/扩展token允许操作、驱动及配置字段→回填旧配置→兼容测试。禁止修改已执行迁移、生产清库、无授权改目标库DDL；不引入expand/backfill/switch整套复杂编排作为首版必需。既有账号不重置；回退先验证数据库向后兼容，不承诺任意down migration。
 
-```http
-POST /api/ingest/{endpointCode}
-Authorization: Bearer <ingest token>
-Content-Type: multipart/form-data
+## 14. 实施任务与交付要求
 
-file=<xlsx 文件>
-table=ai_score_write
-requestId=run-...
-```
+1. 核实现有代码/构建/依赖/旧接口，记录基线；不把旧蓝图当已实现事实。
+2. 冻结OpenAPI、DTO、错误映射、基本条件、输入插件绑定、请求体接收/队列和写入策略语义。
+3. 管理表必要迁移、登录/注册/改密、token授权（含input_plugin_code与可选endpoint模板）。
+4. 驱动生命周期、数据源池、写入策略、元数据与标准SQL执行。
+5. JSON输入SPI、四CRUD与兼容适配；token决定插件，JSON在工作线程解析。
+6. 两层有界调度（全局/单源）、接收阶段预算、DeferredResult、超时/取消/停机/指标。
+7. 管理页面、设置、日志与清理。
+8. 集成测试、并发故障测试、部署/恢复说明。
 
-- JSON 插件和 Excel 插件都输出公共行数据；
-- 目标表必须在 endpoint 的白名单内；
-- 写入值全部参数化；表名/列名通过目标库元数据校验；
-- 当前只 INSERT，不做函数表达式/原始 SQL。
+用户调度其他AI时，先冻结契约；并行任务分别负责认证控制面、驱动/执行、并发、前端，公共DTO/迁移编号指定一个集成负责人。每项交付修改列表、真实测试结果、未决问题；本轮仅文档，不执行这些任务。
 
----
+## 15. 验收矩阵及V1.0变更对照
 
-## 12. 日志与清理
+| 编号 | 场景与期望 | 对V1.0 |
+|---|---|---|
+| B01 | 空库admin/admin强制改密；旧库密码保留 | 保留A01 |
+| B02 | 注册关闭接口403/页面禁止；开启可注册USER；不能获得管理和数据权限 | 明确补齐 |
+| B03 | 管理JWT撤销、refresh并发轮换、CSRF、USER越权拒绝 | 保留A02/A03 |
+| B04 | jar路径/大小/类验证、可信风险提示、引用删除409、池排空 | 保留A04–A06 |
+| B05 | 无resource/端点也能发token；表和操作越权403 | 替换A11/A16 |
+| B06 | 四CRUD正常；多行INSERT坏行事务全回滚 | 调整A07–A10 |
+| B07 | UPDATE/DELETE空where拒绝；非主键eq/in条件可用；0影响正常 | 取消强制主键限制 |
+| B08 | 真实元数据验证；客户端伪列/DDL/SQL条件拒绝；类型精度正确 | 保留A12并简化DSL |
+| B09 | 任意登记驱动标准CRUD无需方言认证；默认REQUIRE_TRANSACTION下无法确认事务时422 | 替换A15 |
+| B10 | 相同requestId不会被去重；提交中断报不确定且无自动写重试 | 替换A13/A14；取消状态机验收 |
+| B11 | SQLState/vendorCode保留，message可读且脱敏，完整诊断仅服务端 | 加强A19 |
+| C01 | 10个执行任务占满，第11个排队，不提前获取JDBC连接 | 新增 |
+| C02 | 等待队列100满，再提交429+Retry-After；内存预算满同样拒绝 | 新增 |
+| C03 | 排队超30秒429并真正移除；与任务启动竞态不会在拒绝后执行 | 新增 |
+| C04 | 同表不同键并发INSERT不被JVM表锁串行化；重复键约束错误可读 | 新增 |
+| C05 | 两请求同版本条件UPDATE，仅一个匹配；不带版本则遵循DB结果，不承诺防丢更新 | 新增 |
+| C06 | DB锁等待/死锁映射504/409；回滚并释放连接，不自动重试写 | 新增 |
+| C07 | 连接池耗尽在3秒预算内失败；排队不持连接；单源≤5且不饿死其他源 | 新增 |
+| C08 | 数据池满仍可管理登录/查设置；Tomcat无数据执行回退；记录p95与资源 | 新增 |
+| C09 | 并发10降5不杀在途，新任务等回落；增加生效；队列参数提示重启 | 新增 |
+| C10 | 停机拒新、取消队列、在途drain；超限可取消但不谎报回滚 | 新增 |
+| C11 | 双实例验证本地上限分别生效；DB约束跨实例有效；不存在JVM锁跨实例承诺 | 新增边界验证 |
+| C12 | 客户端断开/异步超时/撤销token后排队启动，不泄漏任务/上下文或越权 | 新增 |
+| B12 | 元数据缓存失效、配置版本冲突、日志清理、备份恢复 | 保留A18/A20 |
+| B13 | 旧insert对象/数组、旧数值响应兼容且共享并发准入 | 保留A21 |
+| B14 | 前端登录→驱动→数据源→token→四CRUD→日志全旅程 | 简化A22 |
+| B15 | token绑定input_plugin_code；客户端参数不能切换插件；Content-Type不匹配415；插件支持操作未覆盖token允许操作时创建/更新拒绝 | 新增 |
+| B16 | 从endpoint模板创建token复制配置；之后修改endpoint不影响已发token；运行期只读token | 新增 |
+| C13 | 准入前按实际字节有界接收原始请求体；接收阶段并发/内存预算生效；队列按任务数和请求体字节限制；JSON解析、operation/table校验在工作线程；格式错误可排队后返回 | 新增 |
+| C14 | 单数据源默认同时执行5个（全局10未用满）；两个数据源各5可满10；单源部署同时调高单源并发和Hikari max后可用满10；等连接任务计入执行并发 | 新增 |
+| C15 | REQUIRE_TRANSACTION默认；显式ALLOW_NON_TRANSACTIONAL后仅允许单DML；多行INSERT返回422 ATOMIC_BATCH_UNSUPPORTED；响应/日志transactional:false；中断提示可能部分生效/结果不确定且不自动重试 | 新增 |
 
-- 记录每次有效 token 调用的结果：endpoint、token、输入插件、数据源、表、requestId、行数、影响行数、状态、错误、耗时、文件名等；
-- 默认不保存完整请求体/文件内容，避免敏感数据落日志；错误信息截断；
-- `ingest_log` 索引：`created_at`、`endpoint_id+created_at`、`request_id`；
-- 清理调度每天执行，按配置天数删除；分批删除，单批失败不影响下次；记录最后一次清理时间/数量（可放 settings 或日志表）；
-- 管理员日志查询可筛选；可加“清理”手动按钮（仅 ADMIN，二次确认）；
-- 审计日志（上传驱动、改配置、改 token、删除数据源）单独表，保留时间可不同。
+MySQL真实集成验证事务/约束/锁，H2补开发测试；并发测试用阻塞夹具确定执行/排队数，不能只靠sleep猜测。任意驱动不可能全部测试，须区分“可尝试标准CRUD”与“已验证数据库清单”。压测记录硬件、库版本/引擎、索引、并发、返回大小、执行与排队p95，不编造性能承诺。
 
----
+## 16. 删减/降级清单与原因
 
-## 13. 安全与风险
+| V1.0章节/要求 | V1.1处置 | 原因/后续 |
+|---|---|---|
+| §5资源别名/列权限/rowPolicy，§6资源表，§12资源页面 | 移出首版，P1按需 | 超出薄网关；首版token表/操作白名单足够 |
+| §8复杂AST、稳定分页、主键精确变更 | 改基本AND等值/in，SELECT限量，条件变更 | 减少平台化设计，尊重实际请求格式 |
+| §5/§9方言认证前置 | 取消；标准SQL+元数据，高级能力单独说明 | 驱动接入不应受内置方言列表限制 |
+| §10请求状态机/UNKNOWN核对 | 移到P1强幂等专题 | 首版不做分布式提交状态治理；错误仍需诚实 |
+| §15复杂迁移编排 | 简化必要增量与兼容验证 | 当前规模不应强制复杂流程 |
+| §16多AI任务包/§17验收 | 按薄范围重新排列并补并发矩阵 | 避免其他AI照旧要求扩建平台 |
 
-1. **JDBC jar 上传 = 任意代码执行**：只允许可信管理员；注册默认关闭；文件存受控目录；限制大小/后缀；生产可由运维预先放置，后台只选择。不要把它当作沙箱。
-2. **默认 admin/admin**：强制首次改密；支持环境变量覆盖；生产必须修改；限制登录频率与失败锁定。
-3. **注册**：默认关闭；如开启，需注意公网可写风险；可加审批、验证码、IP 白名单。
-4. **Token**：JWT secret 只在部署配置/环境变量；refresh token 哈希存储；支持吊销/版本失效；写入端 token 只存哈希；HTTPS。
-5. **SQL 安全**：表名白名单；列名从数据库元数据校验；标识符按数据库 quoting；值参数化；禁止执行任意 SQL 字符串或 SQL 模板。
-6. **输入文件**：限制上传大小/扩展名/Content-Type；解析库不使用宏/脚本；临时文件及时清理；Excel 需考虑压缩炸弹/Zip 炸弹（POI 限制/大小限制）。
-7. **SSRF**：JDBC URL 可让管理员连任意主机；这是管理员配置功能，但生产应限制可连网段/账号权限；数据库账号只授予 INSERT 和必要的 SELECT（列元数据）。
-8. **数据源密码**：AES-GCM 加密，主密钥不落库；日志/响应不返回密码；表单留空保留旧密码。
-9. **日志**：不记录密码/token/完整请求体；错误信息脱敏。
-10. **依赖**：插件 jar 与主程序依赖冲突需注意类加载隔离/版本；定期漏洞扫描。
+## 17. 待用户确认事项（评审项，不阻塞文档交付）
 
----
+1. 首批数据库/版本/表引擎；默认 `REQUIRE_TRANSACTION` 下哪些数据源需要管理员显式切换 `ALLOW_NON_TRANSACTIONAL`（切换后仅允许单条 DML，无回滚保证）。
+2. UPDATE/DELETE允许条件批量影响多行、DELETE物理删除是否符合业务；首版不承诺影响行数上限保护。
+3. 默认全局并发10、单源5、队列100/64MiB、接收并发20/64MiB、等待30秒、代理与客户端超时是否适配实际HTTP节点。
+4. token表白名单是否需要跨schema/catalog；首版没有字段/行隔离是否可接受。
+5. 是否立即需要分页、排序或版本自动递增；若需要应明确加到哪一期，不以未知参数静默降级。
+6. 多实例是否首版就需部署；若是，全局并发配额/日志清理协调要单独补设计，本版本只提供每实例有界控制。
 
-## 14. 非功能与运维
+## 18. 技术依据
 
-- 生产元数据库 MySQL 8；本地 H2 `MODE=MySQL`，仅开发使用；
-- 上传目录和运行数据挂载持久卷；不要存在容器临时层；
-- 单实例部署；将来可多实例后 token/refresh 需共享元数据库；
-- Hikari 每个数据源连接池参数可配置具体值；数据源停用/删除释放池；
-- 驱动类加载器生命周期：版本替换/删除时先关闭使用它的池；
-- 读取 schema 元数据需目标数据库账号有 SELECT 权限；
-- 请求体/文件大小限制在 Spring multipart 配置 + 应用配置两层校验；
-- 健康检查可加 `/api/health` 或 Actuator（不暴露敏感端点）；
-- 结构化日志与审计；失败登录/上传/插件加载均记录；
-- 数据库备份、插件目录备份；升级前备份元数据库。
+- [MyBatis Mapper XML：字符串替换](https://mybatis.org/mybatis-3/sqlmap-xml.html)：动态标识符不能当值绑定，`${}`需要外部验证。
+- [Spring MVC 异步请求](https://docs.spring.io/spring-framework/reference/7.0/web/webmvc/mvc-ann-async.html)：DeferredResult释放初始Servlet线程，工作完成后异步dispatch；不消除连接/内存容量限制。
 
----
-
-## 15. 实施阶段与验收
-
-### P0：插件化基础 + 认证 + 配置
-
-1. 认证改造：JWT access + refresh、拦截器、默认 admin/admin（强制改密）、注册开关、写入端 endpoint token；
-2. JDBC 驱动管理：上传 jar、登记驱动类、启用/停用；数据源改为 driver + JDBC URL；
-3. 输入插件注册表：内置 JSON 插件；`/api/admin/input-plugins` 功能列表；endpoint 关联输入插件；
-4. Endpoint/Token 管理（替代现有 data-source 级 API Key 模型）、写入接口；
-5. system_config 配置中心 + 日志保留清理调度；
-6. 前端页面：登录/改密、驱动、数据源、功能列表、写入端点/token、日志、系统设置；
-7. 测试：至少覆盖 token 过期/无效、驱动上传加载、错误表/列、JSON 解析、多行写入、日志清理。
-
-### P1
-
-- Excel 输入插件（multipart 文件）；
-- 外部输入插件 jar 扫描加载与管理员刷新；
-- 用户管理、注册审批；
-- 审计日志、登录限流；
-- 幂等表（endpoint + requestId）；
-- 可选异步写入与失败重试。
-
-### P2
-
-- 更多输入插件（CSV、Parquet 等）；
-- 读取型接口（查询/导出）；
-- 多租户/角色权限细粒度；
-- 指标监控、告警、分布式部署。
-
-### 验收标准
-
-- 默认首次启动存在 `admin/admin`，登录后强制改密才能操作；
-- 无 token / 过期 token / 禁用用户访问管理端 API 返回 401/403；
-- 管理端可上传一个 JDBC 驱动 jar，登记驱动类；用其创建数据源并测试连接成功；
-- 功能列表显示 JSON；创建 JSON 类型 endpoint、发放写入 token；AI 平台以 `Authorization: Bearer` POST，成功写入并产生日志；
-- 错误表/未知列/非法 token 分别返回正确 4xx，且不泄露 SQL/密码；
-- 修改日志保留天数并触发清理，超过保留期的日志被删除；
-- 修改存储路径/上传限制等配置后行为按 restartRequired 生效；
-- 后续新增 Excel 插件 jar 后，功能列表出现 excel，不需要改 IngestService/Writer。
-
----
-
-## 16. 当前 MVP 到目标的迁移建议
-
-- 用 `jdbc_driver` + `data_source.driver_id` + `data_source.jdbc_url` 取代 `DbType` 枚举和 host/port/name 字段；
-  - 内置 MySQL/StarRocks/H2 种子驱动；原数据源数据迁移时补 driver_id、jdbc_url。
-- 用 `ingest_endpoint` + `ingest_token` 取代当前 `api_key`（Key 绑定数据源/表）模型；
-  - 当前 `POST /api/insert` 可暂时保留兼容适配器，内部解析为默认 JSON endpoint，后续再废弃。
-- 认证从 Spring Security 表单/Session 迁移为拦截器 + JWT；移除 `formLogin`、Session 测试；前端从 cookie 改为保存 access/refresh token 并带 `Authorization: Bearer`。
-- 默认管理员从当前 `admin/admin123` 改为 `admin/admin`，并加 `must_change_password`。
-- `IngestLogRepository` 增加 input_type、token_id、error_code、file_name 等字段；`ingest_log` 清理调度。
-- `SecurityConfig`、`ApiKeyService/Repository/Controller`、`DataSourceRegistry` 等按新模型重构；`JdbcInsertWriter` 尽量保留并抽象成公共 Writer。
-- 新表通过 Flyway 增量迁移；本地 H2 可清空重建，生产先做备份。
-
----
-
-## 17. 给实现 AI 的注意事项
-
-1. **先读现有代码与 README**，在当前项目上增量改造；不要改掉现有 API 契约之外的字段映射能力（服务端不做映射）。
-2. Java 17、Spring Boot 4.2.1、Jackson 3（`tools.jackson`）、Spring Security 7；Maven Wrapper 固定在 3.9.16，IDEA 使用自带 Maven。
-3. 表/列写入安全：只用配置白名单 + JDBC 元数据校验 + 参数化；不新增任意 SQL 能力。
-4. 上传文件（JDBC jar/插件 jar/Excel）必须路径安全、大小限制、哈希、清理临时文件；不要放在 web 静态目录。
-5. 驱动 jar 不要简单依赖 `DriverManager` 全局注册；注意动态类加载器生命周期和连接池关闭。
-6. 每完成一个阶段提交小而清晰的 Git commit；测试必须通过；不要一次提交全部重构。
-7. 管理端所有改变配置/上传/删除操作写审计日志；不要在日志中输出 token、密码、完整请求体。
-8. 系统配置要有类型/范围校验；需要重启的配置在 UI 明确提示。
-9. 保持 token/API 的统一错误结构，前端依赖 `code/message`。
-10. 如果时间有限，P0 优先保证：认证 token、JDBC 驱动上传、JSON 插件、endpoint/token、配置中心、日志清理；Excel 和外部输入插件放 P1。
-
----
-
-## 18. 待确认的产品决策
-
-- 注册是否默认开放（推荐默认关闭，仅内网管理员使用）；
-- 是否允许管理员后台上传输入插件 jar（推荐 P0 只允许放目录 + 重启；P1 再加 UI 上传）；
-- 是否需要 refresh token（本蓝图默认需要）；
-- 生产元数据库是否直接使用 MySQL（推荐）；
-- 是否需要多用户角色（本蓝图先 ADMIN/USER 两角色）；
-- 日志保留默认 30 天、驱动 jar 默认 50MB 上限是否合适。
-
----
-
-## 附录 A：JSON 插件示例
-
-```json
-{
-  "requestId": "run-20261221-0001",
-  "table": "ai_score_write",
-  "insert_data": [
-    {"user_id": 1001, "score": 92.5, "summary": "测试数据"}
-  ]
-}
-```
-
-- `insert_data` 可为对象或数组；
-- 列名由 JSON key 直接提供，上游已完成映射；
-- 行数上限、请求体上限由系统配置控制；
-- 目标表必须在 endpoint 的 `allowed_tables` 中。
-
-## 附录 B：输入插件清单响应示例
-
-```json
-[
-  {
-    "code": "json",
-    "displayName": "JSON 数据",
-    "version": "1.0.0",
-    "source": "builtin",
-    "contentTypes": ["application/json"],
-    "supportsFile": false,
-    "enabled": true
-  }
-]
-```
-
-## 附录 C：配置示例（部分）
-
-```yaml
-server:
-  port: 8999
-spring:
-  datasource:
-    url: jdbc:mysql://127.0.0.1:3306/ingest_meta
-    username: ingest
-    password: ${DB_PASSWORD}
-app:
-  security:
-    jwt-secret: ${APP_JWT_SECRET}
-  admin:
-    username: ${APP_ADMIN_USERNAME:admin}
-    password: ${APP_ADMIN_PASSWORD:admin}
-  storage:
-    root: ${APP_STORAGE_ROOT:./data}
-```
+以上参考用于说明机制；实施时以仓库实际解析的版本文档为准。本蓝图没有执行构建、部署、数据库迁移或业务代码修改。
