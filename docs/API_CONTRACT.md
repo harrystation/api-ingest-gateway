@@ -1,0 +1,268 @@
+# ai-ingest-gateway V1.1 接口契约（第 1 步冻结稿）
+
+状态：Step 1 冻结。后续实现（Step 2–8）以此为准；如必须修改，先记录契约变更再改代码。  
+架构基线：[docs/ARCHITECTURE_BLUEPRINT.md](ARCHITECTURE_BLUEPRINT.md)  
+DTO 代码目录：`backend/src/main/java/com/harrystation/ingest/data/dto/`
+
+## 1. 通用约定
+
+- 数据接口：`POST /api/v1/data`。
+- 机器 token 放在 `Authorization: Bearer <token>`；兼容旧 `/api/insert` 才使用 `X-API-Key`。
+- 请求/响应均为 UTF-8 JSON。
+- 服务端为每个请求生成 `traceId`，同时返回响应头 `X-Trace-Id`；错误响应也带 `traceId`。
+- 客户端可传 `requestId`（1–128 个字符）。未传时服务端生成并返回；`requestId` **仅用于追踪，不做幂等去重**。
+- 两个请求即使 `requestId` 相同也分别执行；写操作禁止由网关自动重试。
+- 未知字段、不适用字段、类型错误、超过限制均按契约拒绝，不能静默忽略。
+
+## 2. 数据 API 请求 DTO
+
+`DataRequest`（对应 `com.harrystation.ingest.data.dto.DataRequest`）：
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `requestId` | string | 否 | 1–128 字符；省略则生成 |
+| `operation` | enum | 是 | `INSERT` / `SELECT` / `UPDATE` / `DELETE`，大小写敏感 |
+| `table` | string | 是 | 目标表名；必须在 token 的允许表清单内，并通过真实元数据定位 |
+| `catalog` | string | 否 | 可选 catalog；与 `schema`、`table` 一起定位真实对象 |
+| `schema` | string | 否 | 可选 schema |
+| `rows` | object 数组 | INSERT 必填 | 非空；元素为“列名 → 值”的对象 |
+| `columns` | string 数组 | SELECT 必填 | 非空；不允许 `*`、函数、表达式 |
+| `values` | object | UPDATE 必填 | 非空；“列名 → 新值” |
+| `where` | `WhereCondition[]` | 视操作 | 见条件语法；UPDATE/DELETE 必填非空；SELECT 可省略 |
+| `limit` | integer | 否 | 仅 SELECT；默认 100，最大 1000 |
+
+### 2.1 操作字段规则
+
+| 操作 | 必须 | 可选 | 必须拒绝/视为非法的字段 |
+|---|---|---|---|
+| INSERT | `rows` | `requestId`、`catalog`、`schema` | `columns`、`values`、`where`、`limit` |
+| SELECT | `columns` | `requestId`、`catalog`、`schema`、`where`、`limit` | `rows`、`values` |
+| UPDATE | `values`、非空 `where` | `requestId`、`catalog`、`schema` | `rows`、`columns`、`limit` |
+| DELETE | 非空 `where` | `requestId`、`catalog`、`schema` | `rows`、`columns`、`values`、`limit` |
+
+- 不是该操作使用的字段必须为 `null`/不存在；出现即 400。
+- INSERT `rows` 默认最多 1000 行（`data.max-insert-rows`）；所有行首版必须使用**相同字段集合**；省略列使用数据库默认值，显式 `null` 与省略严格区分。
+- INSERT 中未知列、生成的不可写列、重复列（忽略大小写）返回 400；有必填且无默认值但缺失的列返回 400。
+- UPDATE 的 `values` 不得包含真实主键列；未知列/生成列返回 400。
+- UPDATE/DELETE 的 `where` 不能为空；不要求完整主键；0 行受影响仍返回 200。
+- DELETE 首版是物理删除。
+- SELECT 不提供 offset/page/sort/count；返回顺序不保证；按 `limit+1` 判定 `truncated` 并只返回 `limit` 行。
+- 不允许任意 SQL、DDL、JOIN、函数表达式、存储过程、跨库事务。
+
+### 2.2 条件语法
+
+`WhereCondition`（对应 `WhereCondition`）：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `column` | string | 必须是真实列；在 token 允许表内校验 |
+| `op` | enum | `eq` / `in` / `isNull` / `isNotNull`，大小写敏感 |
+| `value` | JSON 值 | `eq` 时必填且不能是 `null` |
+| `values` | JSON 数组 | `in` 时必填且非空、不能含 `null` 元素 |
+
+- `where` 是数组，数组项按 **AND** 连接；不支持 OR、NOT、嵌套分组、子查询、原生 SQL 字符串或表达式。
+- `isNull` / `isNotNull` 不允许携带 `value` 或 `values`。
+- 首版每个请求最多 20 个条件，单个 `in` 最多 100 个值，总绑定参数最多 500。
+- `eq`/`in` 的值绑定到 PreparedStatement，不进入 SQL 文本。
+- 条件中的列必须在 target 表元数据存在；列名按驱动规则匹配后再使用，不能执行客户端传入的 SQL 片段。
+
+### 2.3 列/值类型
+
+- 绑定按真实 JDBC 类型转换；整数检查范围，DECIMAL 按精度/scale 检查，布尔只接受明确布尔值；日期/时间按数据源时区配置解析。
+- 大整数、DECIMAL 结果序列化为 JSON 字符串，避免 JavaScript 精度丢失。
+- 二进制、LOB、复杂类型首版默认不开放；需要时返回 422 `TYPE_UNSUPPORTED`。
+- 值一律参数化绑定；标识符只能来自数据库元数据或经白名单校验的名称。
+
+## 3. 成功响应
+
+统一外层（`ApiDataResponse`）：
+
+```json
+{
+  "code": "OK",
+  "message": "ok",
+  "traceId": "server-trace",
+  "requestId": "run-001",
+  "data": {}
+}
+```
+
+- `requestId`：请求提供则原样返回，未提供则返回服务端生成值。
+- `data` 按操作使用下面结果类型：`OperationResults.InsertResult` / `SelectResult` / `MutationResult`。
+
+### INSERT
+
+```json
+{
+  "code": "OK",
+  "message": "ok",
+  "traceId": "t1",
+  "requestId": "run-1",
+  "data": {
+    "operation": "INSERT",
+    "table": "ai_score",
+    "inputRows": 1,
+    "affectedRows": 1,
+    "affectedRowsReliable": true,
+    "transactional": true
+  }
+}
+```
+
+- 驱动批量结果含 `SUCCESS_NO_INFO` 时：`affectedRows` 为 `null`，`affectedRowsReliable=false`，不伪造计数。
+- `transactional` 必须反映实际事务保证（`true` / `false`）。
+
+### SELECT
+
+```json
+{
+  "code": "OK",
+  "message": "ok",
+  "traceId": "t2",
+  "requestId": "generated-2",
+  "data": {
+    "operation": "SELECT",
+    "table": "ai_score",
+    "rows": [{"user_id": "1001", "score": "92.5"}],
+    "returnedRows": 1,
+    "truncated": false
+  }
+}
+```
+
+### UPDATE / DELETE
+
+```json
+{
+  "code": "OK",
+  "message": "ok",
+  "traceId": "t3",
+  "requestId": "generated-3",
+  "data": {
+    "operation": "UPDATE",
+    "table": "ai_score",
+    "affectedRows": 1,
+    "affectedRowsReliable": true,
+    "transactional": true
+  }
+}
+```
+
+DELETE 的 `operation` 为 `DELETE`。写操作为 0 行受影响时仍为成功响应。
+
+## 4. 错误响应
+
+顶层错误 DTO（`com.harrystation.ingest.common.ErrorResponse`）：
+
+```json
+{
+  "code": "TARGET_CONSTRAINT_VIOLATION",
+  "message": "目标数据库约束冲突：重复键值已隐藏",
+  "traceId": "t5",
+  "requestId": "run-5",
+  "sqlState": "23000",
+  "vendorCode": 1062,
+  "details": {}
+}
+```
+
+- `code` 为**字符串**；`message` 为可读、脱敏后的消息；`traceId` 总是返回。
+- `requestId` 只在已解析/已有时返回；`sqlState`、`vendorCode` 来自根 SQLException；`details` 可选。
+- 为空的字段在 JSON 中省略（`@JsonInclude(NON_NULL)`）。
+- 数据库诊断保留在服务端受控日志；响应中不得出现 SQL、完整请求/结果、连接串、密码、token、堆栈。
+- 旧 `/api/insert` 的错误响应保持旧的数值 `code` 结构，见第 9 节；新接口使用字符串 `code`。
+
+### HTTP 与错误码
+
+| HTTP | code | 场景 |
+|---|---|---|
+| 400 | `VALIDATION_ERROR` / `WHERE_REQUIRED` / `UNKNOWN_COLUMN` | 请求契约、缺少条件、未知字段 |
+| 401 | `UNAUTHENTICATED` | token 无效/过期/端点不匹配 |
+| 403 | `FORBIDDEN` / `REGISTRATION_DISABLED` | 无权限/注册关闭 |
+| 404 | `NOT_FOUND` | 有效认证上下文下的对象不存在 |
+| 409 | `VERSION_CONFLICT` / `TARGET_CONSTRAINT_VIOLATION` / `TARGET_DEADLOCK` | 版本冲突、约束、死锁 |
+| 413/415 | `PAYLOAD_TOO_LARGE` / `UNSUPPORTED_MEDIA_TYPE` | 大小、Content-Type 与插件不匹配 |
+| 422 | `TRANSACTION_UNSUPPORTED` / `ATOMIC_BATCH_UNSUPPORTED` / `TYPE_UNSUPPORTED` / `CAPABILITY_UNSUPPORTED` | 能力/类型/策略不支持 |
+| 429 | `DATA_INTAKE_BUSY` / `DATA_INTAKE_MEMORY_LIMIT` / `DATA_QUEUE_FULL` / `DATA_QUEUE_TIMEOUT` / `DATA_QUEUE_MEMORY_LIMIT` | 接收/排队容量不足；附 Retry-After |
+| 502 | `TARGET_SQL_ERROR` | 其他目标数据库错误 |
+| 503 | `DATASOURCE_UNAVAILABLE` / `CONNECTION_POOL_TIMEOUT` / `SERVICE_DRAINING` / `TARGET_RESULT_UNCERTAIN` | 不可用、容量、提交结果不确定 |
+| 504 | `TARGET_TIMEOUT` / `TARGET_LOCK_TIMEOUT` | 执行/锁等待超时 |
+| 500 | `INTERNAL_ERROR` | 非预期服务端错误 |
+
+## 5. 机器 token 与输入插件
+
+- 机器 token 绑定：`data_source_id`、`input_plugin_code`（默认 `json`）、`allowed_tables`、`allowed_operations`、启用状态、可选过期时间；可记录 `source_endpoint_template_id`。
+- 服务在认证 token 后选择插件；客户端不能通过请求参数或请求头切换插件。
+- Content-Type 必须与所选插件声明匹配；JSON 首版只接受 `application/json`，不匹配返回 415。
+- endpoint 是可选的配置模板：创建 token 时从 endpoint 复制输入插件、数据源、允许表和允许操作；token 可独立编辑；运行期只以 token 为准；修改 endpoint 不会自动改变已发 token。
+- 插件支持的操作必须覆盖 token 的 `allowed_operations`；否则创建/更新 token 返回 400。
+- token 必须在每个请求上检查启用、过期、撤销状态；请求中不能通过其他参数扩大 token 权限。
+- 旧 `/api/insert` 迁移到新 token 时默认只授予 `INSERT` 与 `json` 插件；旧明文 key 无法恢复，算法变化需重发。
+
+## 6. 管理端认证配置（已实现并冻结）
+
+- 管理端使用 Spring MVC 拦截器 + JWT access token；默认 access 30 分钟，refresh 7 天，可配置。
+- refresh token 只存哈希；放在 HttpOnly/Secure/SameSite=Strict cookie，路径 `/api/auth`；access token 由客户端放内存并用 `Authorization: Bearer` 发送。
+- refresh/logout 校验允许的 Origin 和 CSRF：CSRF cookie 名 `csrf_token`，请求头 `X-CSRF-Token`；开发环境 `app.security.cookie-secure=false` 才允许 HTTP。
+- 修改密码、重置密码、停用用户会递增 `token_version` 并撤销 refresh token；旧 access token 失效。
+- 空库默认管理员 `admin/admin`，首次登录 `mustChangePassword=true`；生产通过环境变量覆盖初始凭据，旧库升级不重置既有密码。
+- 注册默认关闭：`auth.registration.enabled=false`；开启后新用户角色为 `USER`，不能获得管理权限或机器 token。
+- token 配置项：`auth.access-ttl-minutes`（30）、`auth.refresh-ttl-days`（7）、`auth.login.max-failures`（5）、`auth.login.lock-minutes`（15）；后两项为后续登录限流预留，首版契约保留。
+
+## 7. 事务策略
+
+数据源 `write_policy`：
+
+| 策略 | 行为 |
+|---|---|
+| `REQUIRE_TRANSACTION`（默认） | 无法确认事务保证时拒绝写操作，返回 422 `TRANSACTION_UNSUPPORTED` |
+| `ALLOW_NON_TRANSACTIONAL`（管理员显式启用） | 允许数据库支持的基础写入，但不承诺回滚或请求原子性 |
+
+- 非事务模式每请求只允许一条 DML：单行 INSERT，或一次条件 UPDATE/DELETE；多行 INSERT 返回 422 `ATOMIC_BATCH_UNSUPPORTED`。
+- 条件 UPDATE/DELETE 仍可能影响多行，不能因此宣称原子。
+- 非事务模式响应和日志必须标记 `transactional:false`；中断/超时可能部分生效或结果不确定，不自动重试。
+- 事务模式每请求一个目标本地事务；异常 rollback；commit 互联网中断/超时可能结果不确定，返回 503 `TARGET_RESULT_UNCERTAIN`，服务端记录 trace；不虚报回滚。
+- 不能仅凭 JDBC `supportsTransactions` 判定具体表/引擎支持事务；管理员开启非事务模式必须确认风险。
+- `requestId` 不用于首版防重；客户端应通过业务唯一键/查询核实结果后决定是否重试。
+
+## 8. 并发与接收配置
+
+- 数据面执行最大并发默认 10；每数据源默认 5；等待队列任务数默认 100，排队原始请求体总预算 64 MiB，等待超时 30 秒。
+- 接收阶段独立有界并发默认 20，内存预算 64 MiB；按实际读取字节计量，不只看 Content-Length。
+- 排队超时或队列满返回 429 并带 `Retry-After`；拒绝不能悄悄执行。
+- 准入前只检查请求头/token/Content-Type 并读取有界原始请求体；JSON 解析、operation/table/条件/元数据校验在工作线程中进行；解析错误可能在排队后才返回。
+- 队列同时限制任务数和请求体总字节；请求体不得无界缓存。
+- 线程池使用独立有界执行器；Tomcat 释放请求线程；管理 API 不进入数据执行池。
+- 单源默认最多执行 5 个，单源默认用不满全局 10；两个源可同时用满 10；工作线程等待连接也计入执行并发。
+- 默认没有 JVM 级表锁；同表并发正确性由数据库事务、唯一约束、行锁、版本号/条件更新负责；线程池只解决容量和排队。
+- 单实例本地并发不等于集群总并发；多实例需要数据库能力或另行治理。
+
+## 9. 旧 `/api/insert` 基线
+
+- 路由：`POST /api/insert`，请求头 `X-API-Key`。
+- 请求：`{requestId?, table, insert_data: object|object[]}`。
+- 成功响应保持旧结构：
+
+```json
+{"code":0,"message":"ok","requestId":"...","table":"...","rows":1,"affected":1}
+```
+
+- 错误响应保持旧数值 code 结构：`{"code":401,"message":"..."}`；由 legacy 异常处理器负责，不走新接口的字符串错误格式。
+- 旧接口继续使用旧 `api_key` 与旧 INSERT 写入器，保证迁移期间既有客户端可用；Step 4 接入 `/api/v1/data` 后，旧接口进入同一并发准入、授权和元数据路径。
+- Step 1 基线测试见 `backend/src/test/java/com/harrystation/ingest/LegacyInsertBaselineTests.java`。
+
+## 10. 冻结配置键
+
+`system_config` 的键和默认值以 `V2__v11_foundation.sql` 初始化；实现代码通过 `ConfigKeys` 访问，不再散落字符串。关键值：
+
+- `auth.registration.enabled=false`
+- `auth.access-ttl-minutes=30`，`auth.refresh-ttl-days=7`
+- `data.execution.max-concurrency=10`，`datasource.default-concurrency=5`
+- `data.execution.queue-capacity=100`，`data.execution.queue-timeout-seconds=30`，`data.execution.queue-memory-mb=64`
+- `data.intake.max-concurrent=20`，`data.intake.memory-mb=64`
+- `data.max-json-bytes=5242880`，`data.max-insert-rows=1000`
+- `data.select.default-limit=100`，`data.select.max-limit=1000`
+- `data.statement-timeout-seconds=10`，`data.execution-budget-seconds=15`
+- `log.call.retention-days=30`，`log.audit.retention-days=90`，`cleanup.batch-size=1000`
+- `driver.upload.max-size-mb=50`，`storage.jdbc-dir=plugins/jdbc`
+- 配置键集合见 `com.harrystation.ingest.config.ConfigKeys`。

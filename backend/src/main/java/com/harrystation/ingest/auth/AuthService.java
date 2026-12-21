@@ -2,6 +2,7 @@ package com.harrystation.ingest.auth;
 
 import com.harrystation.ingest.common.ApiException;
 import com.harrystation.ingest.common.TokenUtil;
+import com.harrystation.ingest.config.ConfigKeys;
 import com.harrystation.ingest.config.SystemConfigService;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -105,7 +106,7 @@ public class AuthService {
     }
 
     public UserRecord register(String rawUsername, String rawPassword) {
-        if (!configService.getBoolean("auth.registration.enabled", false)) {
+        if (!configService.getBoolean(ConfigKeys.AUTH_REGISTRATION_ENABLED, false)) {
             throw new ApiException(HttpStatus.FORBIDDEN, "REGISTRATION_DISABLED", "注册未开放");
         }
         String username = rawUsername == null ? "" : rawUsername.trim();
@@ -161,8 +162,8 @@ public class AuthService {
     }
 
     private LoginResult newLoginSession(UserRecord user, String refreshToken) {
-        int accessTtlMinutes = bounded(configService.getInt("auth.access-ttl-minutes", 30), 1, 1440);
-        int refreshTtlDays = bounded(configService.getInt("auth.refresh-ttl-days", 7), 1, 365);
+        int accessTtlMinutes = bounded(configService.getInt(ConfigKeys.AUTH_ACCESS_TTL_MINUTES, 30), 1, 1440);
+        int refreshTtlDays = bounded(configService.getInt(ConfigKeys.AUTH_REFRESH_TTL_DAYS, 7), 1, 365);
         Instant expiresAt = Instant.now().plus(refreshTtlDays, ChronoUnit.DAYS);
         String familyId = TokenUtil.randomToken(24);
         refreshTokenRepository.insert(
@@ -180,8 +181,8 @@ public class AuthService {
     }
 
     private RefreshResult rotateRefreshToken(UserRecord user, String familyId) {
-        int accessTtlMinutes = bounded(configService.getInt("auth.access-ttl-minutes", 30), 1, 1440);
-        int refreshTtlDays = bounded(configService.getInt("auth.refresh-ttl-days", 7), 1, 365);
+        int accessTtlMinutes = bounded(configService.getInt(ConfigKeys.AUTH_ACCESS_TTL_MINUTES, 30), 1, 1440);
+        int refreshTtlDays = bounded(configService.getInt(ConfigKeys.AUTH_REFRESH_TTL_DAYS, 7), 1, 365);
         String newRefreshToken = TokenUtil.refreshToken();
         Instant expiresAt = Instant.now().plus(refreshTtlDays, ChronoUnit.DAYS);
         refreshTokenRepository.insert(

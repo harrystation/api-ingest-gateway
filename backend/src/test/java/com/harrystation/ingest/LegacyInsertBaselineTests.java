@@ -1,0 +1,143 @@
+package com.harrystation.ingest;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.harrystation.ingest.apikey.ApiKeyRecord;
+import com.harrystation.ingest.apikey.ApiKeyRepository;
+import com.harrystation.ingest.common.TokenUtil;
+import com.harrystation.ingest.datasource.DataSourceRecord;
+import com.harrystation.ingest.datasource.DataSourceRepository;
+import java.math.BigDecimal;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.ResultSet;
+import java.sql.Statement;
+import java.util.UUID;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.http.MediaType;
+import org.springframework.test.web.servlet.MockMvc;
+
+/**
+ * Step 1 baseline: the legacy /api/insert contract must keep working while V1.1 is built.
+ */
+@SpringBootTest
+@AutoConfigureMockMvc
+class LegacyInsertBaselineTests {
+
+    private static final String TARGET_URL =
+        "jdbc:h2:mem:legacy_baseline_target;MODE=MySQL;DB_CLOSE_DELAY=-1";
+
+    @Autowired
+    private MockMvc mockMvc;
+
+    @Autowired
+    private DataSourceRepository dataSourceRepository;
+
+    @Autowired
+    private ApiKeyRepository apiKeyRepository;
+
+    private String rawKey;
+
+    @BeforeEach
+    void setUp() throws Exception {
+        try (Connection connection = DriverManager.getConnection(TARGET_URL, "sa", "");
+             Statement statement = connection.createStatement()) {
+            statement.execute("""
+                CREATE TABLE IF NOT EXISTS LEGACY_BASELINE (
+                    ID BIGINT AUTO_INCREMENT PRIMARY KEY,
+                    NAME VARCHAR(100),
+                    AMOUNT DECIMAL(10, 2)
+                )
+                """);
+            statement.execute("DELETE FROM LEGACY_BASELINE");
+        }
+
+        String dataSourceName = "legacy-baseline-" + UUID.randomUUID();
+        long dataSourceId = dataSourceRepository.insert(new DataSourceRecord(
+            null,
+            dataSourceName,
+            "h2",
+            null,
+            null,
+            null,
+            TARGET_URL,
+            "sa",
+            "",
+            true,
+            null,
+            null));
+
+        rawKey = "ak_" + UUID.randomUUID().toString().replace("-", "");
+        apiKeyRepository.insert(new ApiKeyRecord(
+            null,
+            "legacy-baseline-key",
+            dataSourceId,
+            TokenUtil.sha256Hex(rawKey),
+            rawKey.substring(0, 12),
+            "LEGACY_BASELINE",
+            true,
+            null,
+            null));
+    }
+
+    @Test
+    void legacyInsertObjectArrayStillWorks() throws Exception {
+        String body = """
+            {
+              "requestId": "legacy-baseline-1",
+              "table": "LEGACY_BASELINE",
+              "insert_data": [
+                {"name": "one", "amount": "12.34"},
+                {"name": "two", "amount": "56.78"}
+              ]
+            }
+            """;
+
+        mockMvc.perform(post("/api/insert")
+                .header("X-API-Key", rawKey)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(body))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.code").value(0))
+            .andExpect(jsonPath("$.message").value("ok"))
+            .andExpect(jsonPath("$.requestId").value("legacy-baseline-1"))
+            .andExpect(jsonPath("$.table").value("LEGACY_BASELINE"))
+            .andExpect(jsonPath("$.rows").value(2))
+            .andExpect(jsonPath("$.affected").value(2));
+
+        try (Connection connection = DriverManager.getConnection(TARGET_URL, "sa", "");
+             Statement statement = connection.createStatement();
+             ResultSet resultSet = statement.executeQuery(
+                 "SELECT COUNT(*), SUM(AMOUNT) FROM LEGACY_BASELINE")) {
+            resultSet.next();
+            assertEquals(2, resultSet.getInt(1));
+            assertEquals(0, new BigDecimal("69.12").compareTo(resultSet.getBigDecimal(2)));
+        }
+    }
+
+    @Test
+    void legacyInsertErrorKeepsNumericCodeContract() throws Exception {
+        String body = """
+            {
+              "requestId": "legacy-baseline-2",
+              "table": "LEGACY_BASELINE",
+              "insert_data": [{"name": "no-key"}]
+            }
+            """;
+
+        mockMvc.perform(post("/api/insert")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(body))
+            .andExpect(status().isUnauthorized())
+            .andExpect(jsonPath("$.code").value(401))
+            .andExpect(jsonPath("$.message").value("缺少 API Key"))
+            .andExpect(jsonPath("$.traceId").doesNotExist());
+    }
+}

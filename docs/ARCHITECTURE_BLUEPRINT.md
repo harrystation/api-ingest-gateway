@@ -1,6 +1,6 @@
 # 受控 JDBC 薄执行网关架构蓝图 V1.1
 
-状态：实施基线评审稿（已并入 2026-12-21 评审补录：输入插件绑定 token、工作线程解析、两层并发、无事务写入策略）；仅设计，未编写或修改业务代码。项目：`D:/ai/work_space/deepseek/ai-ingest-gateway`。本文件整体替代 V1.0 及仓库此前 v0.2 蓝图；历史版本仅保留供追溯，不能把多版要求叠加执行。
+状态：实施基线评审稿（已并入 2026-12-21 评审补录：输入插件绑定 token、工作线程解析、两层并发、无事务写入策略）；仅设计，未编写或修改业务代码。项目：`D:/ai/work_space/deepseek/ai-ingest-gateway`。本文件整体替代 V1.0 及仓库此前 v0.2 蓝图；历史版本仅保留供追溯，不能把多版要求叠加执行。实现契约冻结见 [API_CONTRACT.md](API_CONTRACT.md)，8 步实施计划见 [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md)。
 
 ## 顶部变更摘要
 

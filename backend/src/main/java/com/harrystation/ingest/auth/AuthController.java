@@ -2,6 +2,7 @@ package com.harrystation.ingest.auth;
 
 import com.harrystation.ingest.common.ApiException;
 import com.harrystation.ingest.common.TokenUtil;
+import com.harrystation.ingest.config.ConfigKeys;
 import com.harrystation.ingest.config.SystemConfigService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -138,7 +139,7 @@ public class AuthController {
     public Map<String, Object> publicConfig() {
         return Map.of(
             "registrationEnabled",
-            configService.getBoolean("auth.registration.enabled", false));
+            configService.getBoolean(ConfigKeys.AUTH_REGISTRATION_ENABLED, false));
     }
 
     @GetMapping("/me")

@@ -2,7 +2,6 @@ package com.harrystation.ingest.common;
 
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
-import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -19,16 +18,7 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 public class GlobalExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
-
-    public record ErrorResponse(
-        String code,
-        String message,
-        String traceId,
-        String sqlState,
-        Integer vendorCode,
-        Map<String, Object> details
-    ) {
-    }
+    private static final String REQUEST_ID_ATTRIBUTE = "requestId";
 
     @ExceptionHandler(ApiException.class)
     public ResponseEntity<ErrorResponse> handleApi(
@@ -44,6 +34,7 @@ public class GlobalExceptionHandler {
                 ex.getCode(),
                 ex.getMessage(),
                 traceId(request),
+                requestId(request),
                 ex.getSqlState(),
                 ex.getVendorCode(),
                 ex.getDetails()));
@@ -95,11 +86,16 @@ public class GlobalExceptionHandler {
     }
 
     private static ErrorResponse error(String code, String message, HttpServletRequest request) {
-        return new ErrorResponse(code, message, traceId(request), null, null, null);
+        return new ErrorResponse(code, message, traceId(request), requestId(request), null, null, null);
     }
 
     private static String traceId(HttpServletRequest request) {
         Object value = request.getAttribute(TraceIdFilter.TRACE_ID_ATTRIBUTE);
+        return value == null ? null : value.toString();
+    }
+
+    private static String requestId(HttpServletRequest request) {
+        Object value = request.getAttribute(REQUEST_ID_ATTRIBUTE);
         return value == null ? null : value.toString();
     }
 }

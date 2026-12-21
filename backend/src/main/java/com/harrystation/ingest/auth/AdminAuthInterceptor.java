@@ -1,12 +1,11 @@
 package com.harrystation.ingest.auth;
 
 import com.harrystation.ingest.common.ApiException;
+import com.harrystation.ingest.common.ErrorResponse;
 import com.harrystation.ingest.common.TraceIdFilter;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.nio.charset.StandardCharsets;
-import java.util.LinkedHashMap;
-import java.util.Map;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
 import org.springframework.web.servlet.HandlerInterceptor;
@@ -93,11 +92,9 @@ public class AdminAuthInterceptor implements HandlerInterceptor {
         response.setStatus(status);
         response.setCharacterEncoding(StandardCharsets.UTF_8.name());
         response.setContentType(MediaType.APPLICATION_JSON_VALUE);
-        Map<String, Object> body = new LinkedHashMap<>();
-        body.put("code", code);
-        body.put("message", message);
         Object traceId = request.getAttribute(TraceIdFilter.TRACE_ID_ATTRIBUTE);
-        body.put("traceId", traceId);
-        objectMapper.writeValue(response.getWriter(), body);
+        objectMapper.writeValue(
+            response.getWriter(),
+            new ErrorResponse(code, message, traceId == null ? null : traceId.toString()));
     }
 }
