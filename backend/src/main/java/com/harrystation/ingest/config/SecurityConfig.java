@@ -1,6 +1,5 @@
 package com.harrystation.ingest.config;
 
-import com.harrystation.ingest.auth.DbUserDetailsService;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.util.Map;
