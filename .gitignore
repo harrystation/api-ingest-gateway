@@ -1,0 +1,22 @@
+# IDE
+.idea/
+*.iml
+*.iws
+*.ipr
+
+# Build output
+**/target/
+**/node_modules/
+**/dist/
+
+# Local runtime data and secrets
+backend/data/*
+!backend/data/.gitkeep
+.env
+.env.*
+!.env.example
+*.log
+
+# OS / editor
+.DS_Store
+Thumbs.db
