@@ -1,5 +1,8 @@
 package com.harrystation.ingest.common;
 
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -17,41 +20,86 @@ public class GlobalExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
 
-    public record ErrorResponse(int code, String message) {
+    public record ErrorResponse(
+        String code,
+        String message,
+        String traceId,
+        String sqlState,
+        Integer vendorCode,
+        Map<String, Object> details
+    ) {
     }
 
     @ExceptionHandler(ApiException.class)
-    public ResponseEntity<ErrorResponse> handleApi(ApiException ex) {
+    public ResponseEntity<ErrorResponse> handleApi(
+        ApiException ex,
+        HttpServletRequest request,
+        HttpServletResponse response
+    ) {
+        if (ex.getRetryAfterSeconds() != null) {
+            response.setHeader("Retry-After", ex.getRetryAfterSeconds().toString());
+        }
         return ResponseEntity.status(ex.getStatus())
-            .body(new ErrorResponse(ex.getStatus().value(), ex.getMessage()));
+            .body(new ErrorResponse(
+                ex.getCode(),
+                ex.getMessage(),
+                traceId(request),
+                ex.getSqlState(),
+                ex.getVendorCode(),
+                ex.getDetails()));
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)
-    public ResponseEntity<ErrorResponse> handleValidation(MethodArgumentNotValidException ex) {
+    public ResponseEntity<ErrorResponse> handleValidation(
+        MethodArgumentNotValidException ex,
+        HttpServletRequest request
+    ) {
         FieldError fieldError = ex.getBindingResult().getFieldError();
         String message = fieldError == null ? "参数不合法" : fieldError.getDefaultMessage();
-        return ResponseEntity.badRequest().body(new ErrorResponse(400, message));
+        return ResponseEntity.badRequest()
+            .body(error("VALIDATION_ERROR", message, request));
     }
 
     @ExceptionHandler(HttpMessageNotReadableException.class)
-    public ResponseEntity<ErrorResponse> handleBadJson(HttpMessageNotReadableException ex) {
-        return ResponseEntity.badRequest().body(new ErrorResponse(400, "请求体不是合法的 JSON"));
+    public ResponseEntity<ErrorResponse> handleBadJson(
+        HttpMessageNotReadableException ex,
+        HttpServletRequest request
+    ) {
+        return ResponseEntity.badRequest()
+            .body(error("VALIDATION_ERROR", "请求体不是合法的 JSON", request));
     }
 
     @ExceptionHandler(DuplicateKeyException.class)
-    public ResponseEntity<ErrorResponse> handleDuplicate(DuplicateKeyException ex) {
-        return ResponseEntity.badRequest().body(new ErrorResponse(400, "名称或记录已存在"));
+    public ResponseEntity<ErrorResponse> handleDuplicate(
+        DuplicateKeyException ex,
+        HttpServletRequest request
+    ) {
+        return ResponseEntity.status(HttpStatus.CONFLICT)
+            .body(error("ALREADY_EXISTS", "名称或记录已存在", request));
     }
 
     @ExceptionHandler(DataIntegrityViolationException.class)
-    public ResponseEntity<ErrorResponse> handleIntegrity(DataIntegrityViolationException ex) {
-        return ResponseEntity.badRequest().body(new ErrorResponse(400, "数据约束校验失败"));
+    public ResponseEntity<ErrorResponse> handleIntegrity(
+        DataIntegrityViolationException ex,
+        HttpServletRequest request
+    ) {
+        return ResponseEntity.status(HttpStatus.CONFLICT)
+            .body(error("ALREADY_EXISTS", "数据约束校验失败或记录仍被引用", request));
     }
 
     @ExceptionHandler(Exception.class)
-    public ResponseEntity<ErrorResponse> handleOther(Exception ex) {
-        log.error("Unhandled error", ex);
+    public ResponseEntity<ErrorResponse> handleOther(Exception ex, HttpServletRequest request) {
+        log.error("Unhandled error, traceId={}", traceId(request), ex);
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-            .body(new ErrorResponse(500, "服务器内部错误"));
+            .body(error("INTERNAL_ERROR", "服务器内部错误", request));
+    }
+
+    private static ErrorResponse error(String code, String message, HttpServletRequest request) {
+        return new ErrorResponse(code, message, traceId(request), null, null, null);
+    }
+
+    private static String traceId(HttpServletRequest request) {
+        Object value = request.getAttribute(TraceIdFilter.TRACE_ID_ATTRIBUTE);
+        return value == null ? null : value.toString();
     }
 }

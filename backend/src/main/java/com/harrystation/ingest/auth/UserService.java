@@ -1,0 +1,100 @@
+package com.harrystation.ingest.auth;
+
+import com.harrystation.ingest.common.ApiException;
+import java.util.List;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.http.HttpStatus;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.stereotype.Service;
+
+@Service
+public class UserService {
+
+    private final UserRepository userRepository;
+    private final PasswordEncoder passwordEncoder;
+    private final AuthService authService;
+
+    public UserService(
+        UserRepository userRepository,
+        PasswordEncoder passwordEncoder,
+        AuthService authService
+    ) {
+        this.userRepository = userRepository;
+        this.passwordEncoder = passwordEncoder;
+        this.authService = authService;
+    }
+
+    public List<UserRecord> list() {
+        return userRepository.findAll();
+    }
+
+    public UserRecord get(long id) {
+        return userRepository.findById(id)
+            .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "NOT_FOUND", "用户不存在"));
+    }
+
+    public UserRecord create(String rawUsername, String password, String rawRole, Boolean rawEnabled) {
+        String username = rawUsername == null ? "" : rawUsername.trim();
+        if (!username.matches("[A-Za-z0-9_.-]{3,64}")) {
+            throw new ApiException(
+                HttpStatus.BAD_REQUEST,
+                "VALIDATION_ERROR",
+                "用户名需为 3-64 位字母、数字、点、下划线或短横线");
+        }
+        if (userRepository.findByUsername(username).isPresent()) {
+            throw new ApiException(HttpStatus.CONFLICT, "ALREADY_EXISTS", "用户名已存在");
+        }
+        String role = normalizeRole(rawRole == null ? "USER" : rawRole);
+        String hash = passwordEncoder.encode(requirePassword(password));
+        try {
+            long id = userRepository.insert(username, hash, role, rawEnabled == null || rawEnabled, true);
+            return get(id);
+        } catch (DataIntegrityViolationException ex) {
+            throw new ApiException(HttpStatus.CONFLICT, "ALREADY_EXISTS", "用户名已存在");
+        }
+    }
+
+    public UserRecord update(long id, String rawRole, Boolean rawEnabled, long actorId) {
+        UserRecord existing = get(id);
+        String role = rawRole == null ? existing.role() : normalizeRole(rawRole);
+        boolean enabled = rawEnabled == null ? existing.enabled() : rawEnabled;
+
+        if (id == actorId && !enabled) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "不能停用当前登录账号");
+        }
+        boolean removingAdmin = existing.isAdmin() && (!"ADMIN".equalsIgnoreCase(role) || !enabled);
+        if (removingAdmin && existing.enabled() && userRepository.countEnabledAdmins() <= 1) {
+            throw new ApiException(HttpStatus.CONFLICT, "LAST_ADMIN", "至少需要保留一个启用的管理员");
+        }
+
+        if (!existing.role().equalsIgnoreCase(role)) {
+            userRepository.updateRole(id, role);
+        }
+        if (existing.enabled() != enabled) {
+            userRepository.updateEnabled(id, enabled);
+        }
+        return get(id);
+    }
+
+    public void resetPassword(long id, String newPassword) {
+        authService.adminResetPassword(id, newPassword);
+    }
+
+    private static String normalizeRole(String role) {
+        String normalized = role == null ? "USER" : role.trim().toUpperCase();
+        if (!"ADMIN".equals(normalized) && !"USER".equals(normalized)) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "角色只能是 ADMIN 或 USER");
+        }
+        return normalized;
+    }
+
+    private static String requirePassword(String password) {
+        if (password == null || password.length() < 8 || password.length() > 128) {
+            throw new ApiException(
+                HttpStatus.BAD_REQUEST,
+                "VALIDATION_ERROR",
+                "密码长度需为 8-128 个字符");
+        }
+        return password;
+    }
+}
