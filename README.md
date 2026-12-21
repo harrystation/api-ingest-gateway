@@ -2,6 +2,8 @@
 
 Receives JSON data from an AI platform HTTP node and writes it to configured JDBC data sources.
 
+后续可插拔架构（JDBC 驱动、输入格式、token、配置中心、日志清理）见 [docs/ARCHITECTURE_BLUEPRINT.md](docs/ARCHITECTURE_BLUEPRINT.md)。
+
 AI 平台前置节点负责字段映射、取值和格式化；本服务不做字段映射，只负责校验、转换和参数化 INSERT。
 
 ## 当前功能
