@@ -44,6 +44,20 @@ public class ApiTokenAuthenticator {
         }
         ApiTokenRecord record = repository.findByTokenHash(TokenUtil.sha256Hex(token))
             .orElseThrow(ApiTokenAuthenticator::unauthorized);
+        return toAuthenticated(record);
+    }
+
+    /**
+     * Re-reads the same token row after queue admission so revoke, expiry,
+     * disable and allow-list changes are applied to queued work.
+     */
+    public AuthenticatedApiToken authenticateById(long tokenId) {
+        ApiTokenRecord record = repository.findById(tokenId)
+            .orElseThrow(ApiTokenAuthenticator::unauthorized);
+        return toAuthenticated(record);
+    }
+
+    private AuthenticatedApiToken toAuthenticated(ApiTokenRecord record) {
         if (!record.activeAt(clock.instant())) {
             throw unauthorized();
         }

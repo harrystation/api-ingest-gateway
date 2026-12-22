@@ -1,8 +1,10 @@
 package com.harrystation.ingest;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.request;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.harrystation.ingest.apikey.ApiKeyRecord;
@@ -113,10 +115,14 @@ class LegacyInsertBaselineTests {
             }
             """;
 
-        mockMvc.perform(post("/api/insert")
+        var asyncResult = mockMvc.perform(post("/api/insert")
                 .header("X-API-Key", rawKey)
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(body))
+            .andExpect(request().asyncStarted())
+            .andReturn();
+
+        mockMvc.perform(asyncDispatch(asyncResult))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.code").value(0))
             .andExpect(jsonPath("$.message").value("ok"))
@@ -132,6 +138,41 @@ class LegacyInsertBaselineTests {
             resultSet.next();
             assertEquals(2, resultSet.getInt(1));
             assertEquals(0, new BigDecimal("69.12").compareTo(resultSet.getBigDecimal(2)));
+        }
+    }
+
+    @Test
+    void legacyMixedFieldSetsStillUseLegacyGrouping() throws Exception {
+        String body = """
+            {
+              "requestId": "legacy-baseline-mixed",
+              "table": "LEGACY_BASELINE",
+              "insert_data": [
+                {"name": "one"},
+                {"name": "two", "amount": "3.00"}
+              ]
+            }
+            """;
+
+        var asyncResult = mockMvc.perform(post("/api/insert")
+                .header("X-API-Key", rawKey)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(body))
+            .andExpect(request().asyncStarted())
+            .andReturn();
+
+        mockMvc.perform(asyncDispatch(asyncResult))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.rows").value(2))
+            .andExpect(jsonPath("$.affected").value(2));
+
+        try (Connection connection = DriverManager.getConnection(TARGET_URL, "sa", "");
+             Statement statement = connection.createStatement();
+             ResultSet resultSet = statement.executeQuery(
+                 "SELECT COUNT(*), SUM(AMOUNT) FROM LEGACY_BASELINE")) {
+            resultSet.next();
+            assertEquals(2, resultSet.getInt(1));
+            assertEquals(0, new BigDecimal("3.00").compareTo(resultSet.getBigDecimal(2)));
         }
     }
 

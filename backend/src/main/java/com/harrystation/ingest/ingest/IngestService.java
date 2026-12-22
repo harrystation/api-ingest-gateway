@@ -3,10 +3,15 @@ package com.harrystation.ingest.ingest;
 import com.harrystation.ingest.apikey.ApiKeyRecord;
 import com.harrystation.ingest.apikey.ApiKeyService;
 import com.harrystation.ingest.common.ApiException;
+import com.harrystation.ingest.common.JdbcErrors;
+import com.harrystation.ingest.data.DataWriteTransaction;
+import com.harrystation.ingest.data.PhysicalTableResolver;
+import com.harrystation.ingest.data.ResolvedTable;
 import com.harrystation.ingest.datasource.DataSourceRecord;
 import com.harrystation.ingest.datasource.DataSourceRegistry;
 import com.harrystation.ingest.datasource.DataSourceRepository;
 import com.harrystation.ingest.log.IngestLogRepository;
+import com.harrystation.ingest.token.TableIdentity;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.List;
@@ -16,7 +21,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 @Service
 public class IngestService {
@@ -31,71 +38,119 @@ public class IngestService {
     private final DataSourceRegistry dataSourceRegistry;
     private final JdbcInsertWriter insertWriter;
     private final IngestLogRepository logRepository;
+    private final PhysicalTableResolver physicalTableResolver;
+    private final DataWriteTransaction writeTransaction;
+    private final ObjectMapper objectMapper;
 
     public IngestService(
         ApiKeyService apiKeyService,
         DataSourceRepository dataSourceRepository,
         DataSourceRegistry dataSourceRegistry,
         JdbcInsertWriter insertWriter,
-        IngestLogRepository logRepository
+        IngestLogRepository logRepository,
+        PhysicalTableResolver physicalTableResolver,
+        DataWriteTransaction writeTransaction,
+        ObjectMapper objectMapper
     ) {
         this.apiKeyService = apiKeyService;
         this.dataSourceRepository = dataSourceRepository;
         this.dataSourceRegistry = dataSourceRegistry;
         this.insertWriter = insertWriter;
         this.logRepository = logRepository;
+        this.physicalTableResolver = physicalTableResolver;
+        this.writeTransaction = writeTransaction;
+        this.objectMapper = objectMapper;
     }
 
-    public InsertResponse insert(String rawApiKey, InsertRequest request) {
-        ApiKeyRecord apiKey = apiKeyService.authenticate(rawApiKey);
+    public InsertResponse process(long apiKeyId, long expectedDataSourceId, byte[] rawBody) {
+        ApiKeyRecord apiKey = apiKeyService.authenticateById(apiKeyId);
+        if (apiKey.dataSourceId() != expectedDataSourceId) {
+            throw new ApiException(HttpStatus.CONFLICT, "API Key 绑定数据源已变化，请重新发起请求");
+        }
         long startedAt = System.nanoTime();
-        String requestId = request.requestId() == null || request.requestId().isBlank()
-            ? UUID.randomUUID().toString()
-            : request.requestId().trim();
-        String tableName = request.table() == null ? null : request.table().trim();
+        String requestId = null;
+        String tableName = null;
         int rowCount = 0;
 
         try {
+            InsertRequest request;
+            try {
+                request = objectMapper.readValue(rawBody, InsertRequest.class);
+            } catch (JacksonException ex) {
+                throw new ApiException(HttpStatus.BAD_REQUEST, "请求体不是合法的 JSON");
+            }
+            if (request.table() == null || request.table().isBlank()) {
+                throw new ApiException(HttpStatus.BAD_REQUEST, "table 不能为空");
+            }
+            if (request.insertData() == null) {
+                throw new ApiException(HttpStatus.BAD_REQUEST, "insert_data 不能为空");
+            }
+            requestId = request.requestId() == null || request.requestId().isBlank()
+                ? UUID.randomUUID().toString()
+                : request.requestId().trim();
             if (requestId.length() > MAX_REQUEST_ID_LENGTH) {
                 throw new ApiException(HttpStatus.BAD_REQUEST, "requestId 不能超过 128 个字符");
             }
-            String allowedTable = apiKeyService.resolveAllowedTable(apiKey, request.table());
-            tableName = allowedTable;
+            tableName = request.table().trim();
             DataSourceRecord dataSource = dataSourceRepository.findById(apiKey.dataSourceId())
-                .orElseThrow(() -> new ApiException(HttpStatus.INTERNAL_SERVER_ERROR, "API Key 绑定的数据源不存在"));
+                .orElseThrow(() -> new ApiException(
+                    HttpStatus.INTERNAL_SERVER_ERROR,
+                    "API Key 绑定的数据源不存在"));
             if (!dataSource.enabled()) {
                 throw new ApiException(HttpStatus.FORBIDDEN, "数据源已停用");
             }
 
             List<Map<String, JsonNode>> rows = insertWriter.parseRows(request.insertData());
             rowCount = rows.size();
-            int affectedRows;
-            try (Connection connection = dataSourceRegistry.getConnection(apiKey.dataSourceId())) {
-                connection.setAutoCommit(false);
+            List<TableIdentity> allowed = apiKeyService.allowedTables(apiKey).stream()
+                .map(table -> new TableIdentity(null, null, table))
+                .toList();
+            Connection connection = null;
+            try {
                 try {
-                    JdbcInsertWriter.WriteResult result = insertWriter.write(
-                        connection, dataSource.dbType(), allowedTable, rows);
-                    connection.commit();
-                    affectedRows = result.affectedRows();
-                } catch (Exception ex) {
-                    try {
-                        connection.rollback();
-                    } catch (SQLException rollbackEx) {
-                        ex.addSuppressed(rollbackEx);
-                    }
-                    throw ex;
+                    connection = dataSourceRegistry.getConnection(apiKey.dataSourceId());
+                } catch (SQLException ex) {
+                    throw JdbcErrors.dataConnectionFailed(ex);
                 }
+                ResolvedTable table = physicalTableResolver.resolveAuthorized(
+                    connection,
+                    dataSource,
+                    allowed,
+                    new TableIdentity(null, null, request.table()),
+                    "API Key 无权写入表: " + request.table(),
+                    true);
+                tableName = table.table();
+                DataWriteTransaction.WriteOutcome<JdbcInsertWriter.WriteResult> outcome = writeTransaction.execute(
+                    connection,
+                    dataSource,
+                    rowCount,
+                    writeConnection -> insertWriter.writeResolved(writeConnection, table, rows));
+                JdbcInsertWriter.WriteResult result = outcome.value();
+                recordLog(
+                    apiKey,
+                    tableName,
+                    requestId,
+                    rowCount,
+                    result.affectedRows(),
+                    "SUCCESS",
+                    null,
+                    startedAt);
+                return new InsertResponse(
+                    0,
+                    "ok",
+                    requestId,
+                    tableName,
+                    rowCount,
+                    result.affectedRows());
+            } finally {
+                closeQuietly(connection);
             }
-
-            recordLog(apiKey, tableName, requestId, rowCount, affectedRows, "SUCCESS", null, startedAt);
-            return new InsertResponse(0, "ok", requestId, tableName, rowCount, affectedRows);
         } catch (ApiException ex) {
             recordLog(apiKey, tableName, requestId, rowCount, 0, "FAILED", ex.getMessage(), startedAt);
             throw ex;
-        } catch (Exception ex) {
+        } catch (RuntimeException ex) {
             log.warn("插入数据失败，apiKeyId={}, table={}", apiKey.id(), tableName, ex);
-            recordLog(apiKey, tableName, requestId, rowCount, 0, "FAILED",
-                ex.getClass().getSimpleName() + ": " + ex.getMessage(), startedAt);
+            recordLog(apiKey, tableName, requestId, rowCount, 0, "FAILED", "写入失败", startedAt);
             throw new ApiException(HttpStatus.INTERNAL_SERVER_ERROR, "写入失败");
         }
     }
@@ -124,6 +179,17 @@ public class IngestService {
                 durationMs);
         } catch (Exception ex) {
             log.warn("写入调用日志失败，apiKeyId={}", apiKey.id(), ex);
+        }
+    }
+
+    private static void closeQuietly(Connection connection) {
+        if (connection == null) {
+            return;
+        }
+        try {
+            connection.close();
+        } catch (SQLException ex) {
+            log.warn("释放目标连接失败", ex);
         }
     }
 

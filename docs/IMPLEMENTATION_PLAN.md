@@ -10,9 +10,9 @@ Step 2 管理接口：[docs/DRIVER_DATASOURCE_API.md](DRIVER_DATASOURCE_API.md)
 | 步骤 | 内容 | 状态 |
 |---|---|---|
 | 1 | 基线与契约 | 已完成（已 review） |
-| 2 | 驱动与数据源 | review 修复完成，待 review |
-| 3 | 登录与 token | 未开始 |
-| 4 | JSON + INSERT 最小链路 | 未开始 |
+| 2 | 驱动与数据源 | 已完成（已 review） |
+| 3 | 登录与 token | 已完成（已 review） |
+| 4 | JSON + INSERT 最小链路 | 已完成，待 review |
 | 5 | 完整 CRUD | 未开始 |
 | 6 | 完整并发控制 | 未开始 |
 | 7 | 后台与运行管理 | 未开始 |
@@ -69,9 +69,11 @@ Step 2 管理接口：[docs/DRIVER_DATASOURCE_API.md](DRIVER_DATASOURCE_API.md)
 4. 认证/注册/改密/refresh/CSRF 的自动化测试不足，编译和手工验证不等于验收；第 3 步补齐。
 5. OpenAPI 全文尚未生成；最迟在第 3 步前端正式接入新接口前补齐。
 
-> **Step 3 状态（待 review）**：登录、注册开关、首次改密、JWT/refresh 会话、登录失败锁定、机器 Token 管理和可复用 Token 认证/作用域服务、OpenAPI、管理前端恢复已完成。refresh 事务/并发/重放/改密与停用竞态、最后管理员并发保护、前端会话代次、旧 refresh 响应隔离和 Cookie 写入串行化已补齐测试；真实前端联调记录和测试命令见 [docs/STEP3_ACCEPTANCE.md](STEP3_ACCEPTANCE.md)。endpoint 模板在本步按“可选”未实现，留在后续配置/管理页面步骤。
+> **Step 3 状态（review 通过）**：登录、注册开关、首次改密、JWT/refresh 会话、登录失败锁定、机器 Token 管理和可复用 Token 认证/作用域服务、OpenAPI、管理前端恢复已完成。refresh 事务/并发/重放/改密与停用竞态、最后管理员并发保护、前端会话代次、旧 refresh 响应隔离和 Cookie 写入串行化已补齐测试；真实前端联调记录和测试命令见 [docs/STEP3_ACCEPTANCE.md](STEP3_ACCEPTANCE.md)。endpoint 模板在本步按“可选”未实现，留在后续配置/管理页面步骤。
 >
-> **第 4 步必须遵守的执行边界**：`ApiTokenScopeService` 当前比较结构化名称；执行链必须先把授权表和请求表解析到同一个真实物理对象，再核对授权并用该对象生成 SQL，不能授权检查后改用另一套默认 catalog/schema 执行。
+> **Step 4 状态（待 review）**：JSON 输入插件、工作线程解析、独立有界执行池和 `DeferredResult`、真实物理表解析/授权、严格 INSERT 校验与参数化写入、事务策略、`data_call_log` 和旧 `/api/insert` 适配已完成；测试与边界记录见 [docs/STEP4_ACCEPTANCE.md](STEP4_ACCEPTANCE.md)。本步仅实现 INSERT；排队超时/取消、单源并发限制、接收/排队内存预算、元数据缓存和优雅停机留在第 6 步，完整 CRUD 留在第 5 步。
+>
+> **第 4 步执行边界已落地**：`PhysicalTableResolver` 先按驱动元数据规则把 token 允许表和请求表解析到同一个真实物理对象，核对授权后使用该对象生成 SQL；排队期间不持有目标 JDBC 连接，工作线程在获准执行和排队后重查 token 状态、允许表/操作及数据源/插件绑定。
 
 ## 后续非阻塞改进
 

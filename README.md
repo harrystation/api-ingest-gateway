@@ -2,9 +2,9 @@
 
 Receives JSON data from an AI platform HTTP node and writes it to configured JDBC data sources.
 
-> 正在按 V1.1 蓝图分步重构。第 1-3 步已完成：接口契约、驱动与数据源管理、管理端认证/注册/机器 Token；数据 API `/api/v1/data` 和完整 CRUD 尚在第 4/5 步。
+> 正在按 V1.1 蓝图分步重构。第 1-3 步已完成 review；第 4 步已实现 JSON + INSERT 最小数据链路（含旧 `/api/insert` 适配），等待 review。完整 CRUD 尚在第 5 步。
 
-实施基线（V1.1，含 token 绑定输入插件、工作线程解析、两层并发和非事务写入策略）见 [docs/ARCHITECTURE_BLUEPRINT.md](docs/ARCHITECTURE_BLUEPRINT.md)；8 步实施节奏见 [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md)；第 1 步冻结接口见 [docs/API_CONTRACT.md](docs/API_CONTRACT.md)；管理员认证与 Token 接口见 [docs/openapi.yaml](docs/openapi.yaml)；第 2 步驱动/数据源管理接口见 [docs/DRIVER_DATASOURCE_API.md](docs/DRIVER_DATASOURCE_API.md)；真实 MySQL 迁移验证记录见 [docs/MYSQL_MIGRATION_VERIFICATION.md](docs/MYSQL_MIGRATION_VERIFICATION.md)，可重复执行脚本为 [scripts/verify-mysql-migration.ps1](scripts/verify-mysql-migration.ps1)。
+实施基线（V1.1，含 token 绑定输入插件、工作线程解析、两层并发和非事务写入策略）见 [docs/ARCHITECTURE_BLUEPRINT.md](docs/ARCHITECTURE_BLUEPRINT.md)；8 步实施节奏见 [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md)；第 1 步冻结接口见 [docs/API_CONTRACT.md](docs/API_CONTRACT.md)；管理员认证与 Token 接口见 [docs/openapi.yaml](docs/openapi.yaml)；第 2 步驱动/数据源管理接口见 [docs/DRIVER_DATASOURCE_API.md](docs/DRIVER_DATASOURCE_API.md)；真实 MySQL 迁移验证记录见 [docs/MYSQL_MIGRATION_VERIFICATION.md](docs/MYSQL_MIGRATION_VERIFICATION.md)，可重复执行脚本为 [scripts/verify-mysql-migration.ps1](scripts/verify-mysql-migration.ps1)；第 4 步交付记录见 [docs/STEP4_ACCEPTANCE.md](docs/STEP4_ACCEPTANCE.md)。
 
 AI 平台前置节点负责字段映射、取值和格式化；本服务不做字段映射，只负责校验、转换和参数化 SQL。
 
@@ -14,11 +14,37 @@ AI 平台前置节点负责字段映射、取值和格式化；本服务不做�
 - 注册开关、管理员用户管理、改密/重置密码/停用后的会话失效
 - JDBC 驱动上传/管理；数据源 CRUD、连接测试、真实表列元数据
 - 机器 Token 管理：数据源/输入插件/允许表/允许操作绑定，创建/编辑/撤销/轮换
-- 旧 API Key 管理和 `POST /api/insert` 兼容
+- 机器 Token 数据写入：`POST /api/v1/data` 的 JSON + INSERT 最小链路；有界执行池 + `DeferredResult`；真实物理表授权；事务策略与 `data_call_log`
+- 旧 API Key 管理和 `POST /api/insert` 兼容（共享执行池、授权、元数据解析和事务策略）
 - 调用日志
 - Vue 3 管理端：登录、注册、首次改密、数据源、驱动、访问 Token、旧 API Key、调用日志
 
-## 写入约定
+## 写入接口
+
+### 机器 Token：`POST /api/v1/data`（第 4 步，仅 INSERT）
+
+```http
+POST /api/v1/data
+Authorization: Bearer <machine-token>
+Content-Type: application/json
+
+{
+  "requestId": "run-20261222-0001",
+  "operation": "INSERT",
+  "table": "ai_score_write",
+  "rows": [
+    {"user_id": 1001, "score": "92.5", "summary": "测试数据"}
+  ]
+}
+```
+
+- Token 绑定数据源、输入插件、允许表和允许操作；允许表与请求表按目标驱动的大小写规则解析到同一个真实物理对象后，才用该对象生成 SQL。
+- JSON 解析、元数据/表授权和 SQL 执行在工作线程完成；请求线程只做 Token/Content-Type 初检和按字节有界的请求体读取，响应通过 `DeferredResult` 完成。
+- 当前只支持 `INSERT`；`SELECT`/`UPDATE`/`DELETE` 在第 5 步实现，当前返回 422 `CAPABILITY_UNSUPPORTED`。
+- 同请求各行字段集合必须一致；未知列、生成列/自增列、缺失必填列和类型不匹配会被拒绝；值全部参数化绑定。
+- 有界执行池默认最大并发 10、等待队列 100；队列满返回 429 `DATA_QUEUE_FULL` 和 `Retry-After`。排队超时、取消、单源并发限制、接收/排队内存预算和优雅停机在第 6 步补齐。
+
+### 旧兼容：`POST /api/insert`
 
 ```http
 POST /api/insert
@@ -45,7 +71,7 @@ Content-Type: application/json
 - 表必须在 API Key 的允许表清单里，否则返回 403。
 - API Key 通过 `X-API-Key` 请求头传递。
 - 目标表名、列名经校验和引用，值全部参数化绑定；不执行任意 SQL 字符串或 SQL 模板。
-- 同一请求的写入在一个事务内完成；当前只支持 INSERT。
+- 同一请求的写入在一个事务内完成（数据源显式配置 `ALLOW_NON_TRANSACTIONAL` 时，单行 INSERT 响应和日志标记 `transactional:false`；多行 INSERT 返回 422 `ATOMIC_BATCH_UNSUPPORTED`）。
 - `requestId` 不传时自动生成；调用日志会记录它。
 
 错误响应统一为：
@@ -142,12 +168,12 @@ java -cp $h2 org.h2.tools.Shell ^
   -sql "CREATE TABLE AI_SCORE_WRITE (ID BIGINT AUTO_INCREMENT PRIMARY KEY, REQUEST_ID VARCHAR(128), USER_ID BIGINT, SCORE DECIMAL(10,2), SUMMARY VARCHAR(2000), CREATED_AT TIMESTAMP DEFAULT CURRENT_TIMESTAMP)"
 ```
 
-然后在后台配置 H2 数据源（JDBC URL 用上面的 URL，用户名 `sa`，密码留空）；创建旧 API Key 后可调用 `POST /api/insert`，或在 Token 页面选择 `AI_SCORE` 创建机器 Token（第 4 步数据 API 接入前不会用到该 Token）。
+然后在后台配置 H2 数据源（JDBC URL 用上面的 URL，用户名 `sa`，密码留空）；创建旧 API Key 后可调用 `POST /api/insert`，或在 Token 页面选择 `AI_SCORE_WRITE` 创建机器 Token 后调用 `POST /api/v1/data`。第 4 步已实现机器 Token 的 JSON + INSERT 最小链路。
 
 ## 当前限制
 
-- 数据 API `POST /api/v1/data` 尚未实现（第 4/5 步）；当前数据写入仍只走旧 `POST /api/insert`（仅 INSERT）。
-- 新 `/api/v1/data` 执行链和 JSON 输入插件业务解析尚未实现；本步提供可复用的机器 Token 认证/作用域校验服务和 JSON 插件描述。
+- `POST /api/v1/data` 在第 4 步只实现 JSON + INSERT；`SELECT`/`UPDATE`/`DELETE` 在第 5 步实现。
+- 第 4 步执行池只做任务数容量拒绝；排队超时/取消、单源并发限制、接收/排队内存预算和优雅停机在第 6 步补齐。元数据当前每次按真实 JDBC 元数据解析，缓存尚未接入。
 - 调用日志、驱动、数据源页面为第 3 步恢复/基础版；完整后台页面、设置、审计和清理任务在第 7 步。
 - 登录失败计数在当前单实例内存中，进程重启后清零；多实例部署需要共享存储方案。
 - endpoint 模板 CRUD 尚未实现；机器 Token 当前直接配置数据源、插件、允许表和操作。

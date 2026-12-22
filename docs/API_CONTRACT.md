@@ -1,6 +1,6 @@
 # ai-ingest-gateway V1.1 接口契约（第 1 步冻结稿）
 
-状态：Step 1 冻结。后续实现（Step 2–8）以此为准；如必须修改，先记录契约变更再改代码。  
+状态：Step 1 冻结。后续实现（Step 2–8）以此为准；如必须修改，先记录契约变更再改代码。Step 4 已按本契约实现 JSON + INSERT 最小链路，实现边界和验证记录见 [docs/STEP4_ACCEPTANCE.md](STEP4_ACCEPTANCE.md)。
 架构基线：[docs/ARCHITECTURE_BLUEPRINT.md](ARCHITECTURE_BLUEPRINT.md)  
 DTO 代码目录：`backend/src/main/java/com/harrystation/ingest/data/dto/`  
 Step 2 驱动/数据源管理接口：[docs/DRIVER_DATASOURCE_API.md](DRIVER_DATASOURCE_API.md)
@@ -207,9 +207,9 @@ DELETE 的 `operation` 为 `DELETE`。写操作为 0 行受影响时仍为成功
 | 401 | `UNAUTHENTICATED` | token 无效/过期/端点不匹配 |
 | 403 | `FORBIDDEN` / `REGISTRATION_DISABLED` | 无权限/注册关闭 |
 | 404 | `NOT_FOUND` | 有效认证上下文下的对象不存在 |
-| 409 | `VERSION_CONFLICT` / `TARGET_CONSTRAINT_VIOLATION` / `TARGET_DEADLOCK` | 版本冲突、约束、死锁 |
+| 409 | `VERSION_CONFLICT` / `TOKEN_CONFIG_CHANGED` / `TARGET_CONSTRAINT_VIOLATION` / `TARGET_DEADLOCK` | 版本/绑定配置冲突、约束、死锁 |
 | 413/415 | `PAYLOAD_TOO_LARGE` / `UNSUPPORTED_MEDIA_TYPE` | 大小、Content-Type 与插件不匹配 |
-| 422 | `TRANSACTION_UNSUPPORTED` / `ATOMIC_BATCH_UNSUPPORTED` / `TYPE_UNSUPPORTED` / `CAPABILITY_UNSUPPORTED` | 能力/类型/策略不支持 |
+| 422 | `TRANSACTION_UNSUPPORTED` / `ATOMIC_BATCH_UNSUPPORTED` / `TYPE_UNSUPPORTED` / `CAPABILITY_UNSUPPORTED` / `IDENTIFIER_UNSUPPORTED` / `METADATA_READ_FAILED` | 能力/类型/策略/目标标识或元数据不支持 |
 | 429 | `LOGIN_LOCKED` / `DATA_INTAKE_BUSY` / `DATA_INTAKE_MEMORY_LIMIT` / `DATA_QUEUE_FULL` / `DATA_QUEUE_TIMEOUT` / `DATA_QUEUE_MEMORY_LIMIT` | 登录锁定或接收/排队容量不足；附 Retry-After |
 | 502 | `TARGET_SQL_ERROR` | 其他目标数据库错误 |
 | 503 | `DATASOURCE_UNAVAILABLE` / `CONNECTION_POOL_TIMEOUT` / `SERVICE_DRAINING` / `TARGET_RESULT_UNCERTAIN` | 不可用、容量、提交结果不确定 |
@@ -219,8 +219,8 @@ DELETE 的 `operation` 为 `DELETE`。写操作为 0 行受影响时仍为成功
 ## 5. 机器 token 与输入插件
 
 - 机器 token 绑定：`data_source_id`、`input_plugin_code`（默认 `json`）、`allowed_tables`、`allowed_operations`、启用状态、可选过期时间；可记录 `source_endpoint_template_id`。
-- `allowed_tables` 使用结构化身份 `{catalog, schema, table}`：省略或空白 catalog/schema 归一化为 `null`，授权匹配按三个字段精确相等（包括 null），不使用通配符；同名表不会因省略 schema 而扩大权限。
-- 第 4 步执行边界：当前 `ApiTokenScopeService` 比较请求与 token 中的结构化名称；执行链必须先将授权表和请求表解析到同一个真实物理对象，再核对授权，并使用该对象生成 SQL。授权检查与执行不得分别使用两套默认 catalog/schema 解析结果。
+- `allowed_tables` 使用结构化身份 `{catalog, schema, table}`：省略或空白 catalog/schema 归一化为 `null`；数据库对象匹配按目标驱动的大小写规则进行，不使用通配符，同名表不会因省略 schema 而扩大权限。
+- Step 4 执行链：授权表和请求表先由 `PhysicalTableResolver` 解析到同一个真实物理对象（catalog/schema/table 与驱动标识符规则），授权核对通过后才使用该对象的实际标识符生成 SQL。授权检查与执行不使用两套默认 catalog/schema 解析结果。工作线程在排队后重新读取 token 的启用、过期、撤销、允许表和允许操作；数据源或输入插件绑定变化时返回 409 `TOKEN_CONFIG_CHANGED`，避免沿用旧绑定。
 - 服务在认证 token 后选择插件；客户端不能通过请求参数或请求头切换插件。
 - Content-Type 必须与所选插件声明匹配；JSON 首版只接受 `application/json`，不匹配返回 415。
 - endpoint 是可选的配置模板：创建 token 时从 endpoint 复制输入插件、数据源、允许表和允许操作；token 可独立编辑；运行期只以 token 为准；修改 endpoint 不会自动改变已发 token。
@@ -280,7 +280,7 @@ DELETE 的 `operation` 为 `DELETE`。写操作为 0 行受影响时仍为成功
 
 - 错误响应保持旧数值 code 结构：`{"code":401,"message":"..."}`；由 legacy 异常处理器负责，不走新接口的字符串错误格式。
 - Legacy 错误处理保留 HTTP 状态码；`ApiException.retryAfterSeconds` 存在时透传 `Retry-After` 响应头；框架客户端错误（例如不支持的 Content-Type 返回 415）不得被兜底成 500，响应仍使用旧数值 code。
-- 旧接口继续使用旧 `api_key` 与旧 INSERT 写入器，保证迁移期间既有客户端可用；Step 4 接入 `/api/v1/data` 后，旧接口进入同一并发准入、授权和元数据路径。
+- 旧接口继续使用旧 `api_key` 与旧 JSON 行兼容写入器，保证迁移期间既有客户端可用；Step 4 起旧接口也进入共享的 `DeferredResult` 有界执行池、物理表授权、元数据解析和事务策略路径。请求线程只完成 API Key/Content-Type 初检和有界原始请求体读取；版本、行字段分组和旧类型转换行为保留。
 - Step 1 基线测试见 `backend/src/test/java/com/harrystation/ingest/LegacyInsertBaselineTests.java`；其中包括错误数值 code、415 媒体类型保留和 Retry-After 透传测试。
 
 ## 10. 冻结配置键

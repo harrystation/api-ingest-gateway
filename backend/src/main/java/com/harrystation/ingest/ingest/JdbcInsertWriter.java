@@ -1,12 +1,11 @@
 package com.harrystation.ingest.ingest;
 
 import com.harrystation.ingest.common.ApiException;
+import com.harrystation.ingest.data.ResolvedTable;
+import com.harrystation.ingest.metadata.ColumnMetadata;
 import java.math.BigDecimal;
 import java.sql.Connection;
-import java.sql.DatabaseMetaData;
 import java.sql.PreparedStatement;
-import java.sql.ResultSet;
-import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Types;
@@ -25,11 +24,16 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.JsonNode;
 
+/**
+ * Legacy row/type compatibility path for /api/insert. Table authorization and
+ * physical identity are resolved by the shared physical resolver before this
+ * writer is called; this class keeps the old permissive row grouping and type
+ * conversion behavior for existing clients.
+ */
 @Component
 public class JdbcInsertWriter {
 
     private static final int MAX_ROWS = 1000;
-    private static final String[] TABLE_TYPES = {"TABLE", "BASE TABLE", "VIEW"};
 
     public List<Map<String, JsonNode>> parseRows(JsonNode insertData) {
         if (insertData == null || insertData.isNull()) {
@@ -70,29 +74,30 @@ public class JdbcInsertWriter {
         return rows;
     }
 
-    public WriteResult write(
+    public WriteResult writeResolved(
         Connection connection,
-        String dbType,
-        String allowedTableName,
+        ResolvedTable table,
         List<Map<String, JsonNode>> rows
     ) throws SQLException {
         if (rows == null || rows.isEmpty()) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "insert_data 不能为空");
         }
-        String actualTable = resolveTableName(connection, allowedTableName);
-        Map<String, ColumnInfo> columns = loadColumns(connection, dbType, actualTable);
+        Map<String, ColumnMetadata> columns = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        for (ColumnMetadata column : table.columns()) {
+            columns.put(column.columnName(), column);
+        }
 
         Map<List<String>, List<Map<String, JsonNode>>> groupedRows = new LinkedHashMap<>();
         for (int rowIndex = 0; rowIndex < rows.size(); rowIndex++) {
             Map<String, JsonNode> rawRow = rows.get(rowIndex);
             Map<String, JsonNode> row = new LinkedHashMap<>();
             for (Map.Entry<String, JsonNode> entry : rawRow.entrySet()) {
-                ColumnInfo column = columns.get(entry.getKey());
+                ColumnMetadata column = columns.get(entry.getKey());
                 if (column == null) {
                     throw new ApiException(HttpStatus.BAD_REQUEST, "目标表不存在列: " + entry.getKey());
                 }
-                if (row.putIfAbsent(column.name(), entry.getValue()) != null) {
-                    throw new ApiException(HttpStatus.BAD_REQUEST, "列名重复（忽略大小写）: " + column.name());
+                if (row.putIfAbsent(column.columnName(), entry.getValue()) != null) {
+                    throw new ApiException(HttpStatus.BAD_REQUEST, "列名重复（忽略大小写）: " + column.columnName());
                 }
             }
             if (row.isEmpty()) {
@@ -107,19 +112,16 @@ public class JdbcInsertWriter {
         for (Map.Entry<List<String>, List<Map<String, JsonNode>>> group : groupedRows.entrySet()) {
             List<String> columnNames = group.getKey();
             List<Map<String, JsonNode>> groupRows = group.getValue();
-            List<String> quotedColumns = columnNames.stream()
-                .map(column -> quote(column, dbType))
-                .toList();
-            String sql = "INSERT INTO " + quote(actualTable, dbType)
-                + " (" + String.join(", ", quotedColumns) + ") VALUES ("
+            String columnSql = String.join(", ", columnNames.stream().map(table::sqlColumn).toList());
+            String sql = "INSERT INTO " + table.qualifiedTableSql() + " (" + columnSql + ") VALUES ("
                 + String.join(", ", Collections.nCopies(columnNames.size(), "?")) + ")";
 
             try (PreparedStatement ps = connection.prepareStatement(sql)) {
                 for (Map<String, JsonNode> row : groupRows) {
                     for (int i = 0; i < columnNames.size(); i++) {
                         String columnName = columnNames.get(i);
-                        ColumnInfo column = columns.get(columnName);
-                        bindValue(ps, i + 1, columnName, column.sqlType(), row.get(columnName));
+                        ColumnMetadata column = columns.get(columnName);
+                        bindValue(ps, i + 1, column.columnName(), column.sqlType(), row.get(columnName));
                     }
                     ps.addBatch();
                 }
@@ -139,57 +141,6 @@ public class JdbcInsertWriter {
             }
         }
         return new WriteResult(rows.size(), affectedRows);
-    }
-
-    private String resolveTableName(Connection connection, String requestedTable) throws SQLException {
-        DatabaseMetaData metaData = connection.getMetaData();
-        String catalog = connection.getCatalog();
-        String schema = null;
-        try {
-            schema = connection.getSchema();
-        } catch (SQLException ignored) {
-            // Some drivers do not support getSchema().
-        }
-        String actual = findTable(metaData, catalog, schema, requestedTable);
-        if (actual == null && schema != null) {
-            actual = findTable(metaData, catalog, null, requestedTable);
-        }
-        if (actual == null) {
-            actual = findTable(metaData, null, schema, requestedTable);
-        }
-        if (actual == null) {
-            throw new ApiException(HttpStatus.BAD_REQUEST, "目标表不存在: " + requestedTable);
-        }
-        return actual;
-    }
-
-    private String findTable(DatabaseMetaData metaData, String catalog, String schema, String requestedTable)
-        throws SQLException {
-        try (ResultSet rs = metaData.getTables(catalog, schema, "%", TABLE_TYPES)) {
-            while (rs.next()) {
-                String name = rs.getString("TABLE_NAME");
-                if (name != null && name.equalsIgnoreCase(requestedTable)) {
-                    return name;
-                }
-            }
-        }
-        return null;
-    }
-
-    private Map<String, ColumnInfo> loadColumns(Connection connection, String dbType, String actualTable) {
-        Map<String, ColumnInfo> columns = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
-        String sql = "SELECT * FROM " + quote(actualTable, dbType) + " WHERE 1 = 0";
-        try (Statement statement = connection.createStatement();
-             ResultSet rs = statement.executeQuery(sql)) {
-            ResultSetMetaData metaData = rs.getMetaData();
-            for (int i = 1; i <= metaData.getColumnCount(); i++) {
-                String name = metaData.getColumnName(i);
-                columns.put(name, new ColumnInfo(name, metaData.getColumnType(i)));
-            }
-            return columns;
-        } catch (SQLException ex) {
-            throw new ApiException(HttpStatus.BAD_REQUEST, "无法读取目标表结构: " + actualTable);
-        }
     }
 
     private void bindValue(PreparedStatement ps, int index, String column, int sqlType, JsonNode node)
@@ -344,16 +295,6 @@ public class JdbcInsertWriter {
         return new ApiException(HttpStatus.BAD_REQUEST, "列 " + column + " 的值不是合法的" + expected);
     }
 
-    private static String quote(String identifier, String dbType) {
-        if ("mysql".equalsIgnoreCase(dbType) || "starrocks".equalsIgnoreCase(dbType)) {
-            return "`" + identifier.replace("`", "``") + "`";
-        }
-        return "\"" + identifier.replace("\"", "\"\"") + "\"";
-    }
-
     public record WriteResult(int rowCount, int affectedRows) {
-    }
-
-    private record ColumnInfo(String name, int sqlType) {
     }
 }

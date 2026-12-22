@@ -1,23 +1,23 @@
 openapi: 3.0.3
 info:
   title: AI Ingest Gateway API
-  version: 0.3.0
+  version: 0.4.0
   description: |
-    Step 3 contract for admin authentication, users, machine tokens, JDBC drivers and data sources.
+    Step 4 contract for machine-token data execution, admin authentication, users, tokens and data sources.
 
-    Implemented in Step 3:
-    - Spring MVC interceptor + JWT access token admin authentication
-    - Rotating opaque refresh tokens with CSRF and Origin checks
-    - Registration switch, password change/reset, account disable
-    - Machine token management and reusable machine-token authentication/scope services
-    - Driver and data-source administration, plus metadata browsing
+    Implemented in Step 4:
+    - `POST /api/v1/data` JSON + INSERT for the built-in `json` input plugin
+    - Bounded data execution pool + `DeferredResult`; simple queue-capacity rejection
+    - Worker-thread JSON parsing, physical table resolution/authorization and parameterized SQL
+    - Transaction policy, affected-row reliability and `data_call_log` recording
+    - Legacy `POST /api/insert` adapted to the shared execution pool, authorization and metadata path
 
-    Contract-only (not implemented in Step 3):
-    - `POST /api/v1/data` is shown for Step 4 planning and is marked
-      `x-implementation-status: contract-only`.
+    Still planned:
+    - SELECT/UPDATE/DELETE are Step 5 and return 422 `CAPABILITY_UNSUPPORTED` in Step 4.
+    - Queue-timeout/cancellation, per-source concurrency and backend management features are Step 6/7.
 
     Legacy compatibility:
-    - `POST /api/insert` and `/api/admin/api-keys` remain available for existing clients.
+    - `POST /api/insert`, `/api/admin/api-keys` and their numeric error contract remain available.
 servers:
   - url: http://127.0.0.1:3316
     description: Local gateway (server.port=3316)
@@ -962,9 +962,14 @@ paths:
   /api/v1/data:
     post:
       tags: [DataAPI]
-      summary: Planned unified data API
-      description: Contract design for Step 4; not implemented in Step 3. The machine token (not an administrator access JWT) will be required.
-      x-implementation-status: contract-only
+      summary: 'Unified data API (Step 4: INSERT only)'
+      description: |
+        Requires a machine token (not an administrator access JWT). Step 4 implements the JSON input
+        plugin and INSERT only. JSON parsing, physical table authorization and SQL execution run in
+        the bounded data worker pool; the HTTP response is completed through `DeferredResult`.
+        SELECT/UPDATE/DELETE return 422 `CAPABILITY_UNSUPPORTED` until Step 5. Queue-capacity
+        rejection returns 429 `DATA_QUEUE_FULL` with `Retry-After`.
+      x-implementation-status: implemented-insert-only
       security:
         - machineBearer: []
       requestBody:
@@ -975,17 +980,33 @@ paths:
               $ref: '#/components/schemas/DataRequest'
       responses:
         '200':
-          description: Contract design; not implemented in Step 3
+          description: INSERT succeeded
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApiDataResponse'
+                $ref: '#/components/schemas/ApiInsertResponse'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
 
 components:
   securitySchemes:
@@ -1007,7 +1028,7 @@ components:
     machineBearer:
       type: http
       scheme: bearer
-      description: Opaque machine token (igt_...) for the planned data API; Step 3 defines authentication/scope services but does not expose /api/v1/data.
+      description: Opaque machine token (igt_...) for /api/v1/data. Token binding is rechecked in the data worker after queue admission.
 
   parameters:
     CsrfToken:
@@ -1085,11 +1106,47 @@ components:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
     TooManyRequests:
-      description: Login is temporarily locked; Retry-After header is present
+      description: Rate limited, data queue full, or login temporarily locked; Retry-After header is present
       headers:
         Retry-After:
           schema:
             type: integer
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    PayloadTooLarge:
+      description: Raw request body exceeds data.max-json-bytes
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    UnsupportedMediaType:
+      description: Content-Type does not match the token-bound input plugin
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    UnprocessableEntity:
+      description: Capability, target type, metadata or transaction policy unsupported
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    BadGateway:
+      description: Target database execution failed
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    ServiceUnavailable:
+      description: Data source unavailable, connection pool timeout or uncertain commit result
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    GatewayTimeout:
+      description: Target statement or lock wait timed out
       content:
         application/json:
           schema:
@@ -1694,7 +1751,7 @@ components:
 
     DataRequest:
       type: object
-      description: Contract design from docs/API_CONTRACT.md; not implemented in Step 3.
+      description: Frozen request DTO. Step 4 accepts INSERT operations only; the parser still recognizes the frozen SELECT/UPDATE/DELETE fields.
       properties:
         requestId:
           type: string
@@ -1728,9 +1785,46 @@ components:
         limit:
           type: integer
 
+    InsertResult:
+      type: object
+      description: Step 4 INSERT result. affectedRows is null when the driver reports SUCCESS_NO_INFO.
+      properties:
+        operation:
+          type: string
+          enum: [INSERT]
+        table:
+          type: string
+          description: Actual table name resolved from target database metadata.
+        inputRows:
+          type: integer
+        affectedRows:
+          type: integer
+          nullable: true
+        affectedRowsReliable:
+          type: boolean
+        transactional:
+          type: boolean
+
+    ApiInsertResponse:
+      type: object
+      description: Step 4 machine-token INSERT response.
+      properties:
+        code:
+          type: string
+          example: OK
+        message:
+          type: string
+          example: ok
+        traceId:
+          type: string
+        requestId:
+          type: string
+        data:
+          $ref: '#/components/schemas/InsertResult'
+
     ApiDataResponse:
       type: object
-      description: Contract design; not implemented in Step 3.
+      description: Reserved for the Step 5 SELECT/UPDATE/DELETE response variants; Step 4 INSERT uses ApiInsertResponse.
       properties:
         code:
           type: string

@@ -1,6 +1,8 @@
 package com.harrystation.ingest.input;
 
 import com.harrystation.ingest.data.dto.DataOperation;
+import com.harrystation.ingest.data.dto.DataRequest;
+import com.harrystation.ingest.data.parse.DataRequestJsonParser;
 import java.util.List;
 import org.springframework.stereotype.Component;
 
@@ -19,8 +21,19 @@ public class JsonInputPlugin implements InputPlugin {
             DataOperation.DELETE),
         "builtin");
 
+    private final DataRequestJsonParser parser;
+
+    public JsonInputPlugin(DataRequestJsonParser parser) {
+        this.parser = parser;
+    }
+
     @Override
     public InputPluginDescriptor descriptor() {
         return DESCRIPTOR;
+    }
+
+    @Override
+    public DataRequest parse(byte[] input) {
+        return parser.parse(input);
     }
 }

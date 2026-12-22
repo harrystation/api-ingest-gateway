@@ -363,6 +363,11 @@ class ApiTokenApiTests {
                     "partial", "Partial", "1", List.of("application/json"),
                     List.of(DataOperation.INSERT), "test");
             }
+
+            @Override
+            public com.harrystation.ingest.data.dto.DataRequest parse(byte[] input) {
+                throw new UnsupportedOperationException();
+            }
         };
         InputPluginRegistry registry = InputPluginRegistry.forTesting(partial);
         assertThrows(ApiException.class, () -> registry.requireSupportsOperations(

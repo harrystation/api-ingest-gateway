@@ -113,6 +113,23 @@ public class ApiKeyService {
         return record;
     }
 
+    /**
+     * Re-reads the authenticated key after queue admission so disable/delete or
+     * allow-list changes apply to queued legacy work.
+     */
+    public ApiKeyRecord authenticateById(long id) {
+        ApiKeyRecord record = repository.findById(id)
+            .orElseThrow(() -> new ApiException(HttpStatus.UNAUTHORIZED, "API Key 无效"));
+        if (!record.enabled()) {
+            throw new ApiException(HttpStatus.UNAUTHORIZED, "API Key 已停用");
+        }
+        return record;
+    }
+
+    public List<String> allowedTables(ApiKeyRecord apiKey) {
+        return parseAllowedTables(apiKey.allowedTables());
+    }
+
     public String resolveAllowedTable(ApiKeyRecord apiKey, String requestedTable) {
         if (requestedTable == null || requestedTable.isBlank()) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "table 不能为空");
