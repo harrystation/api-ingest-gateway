@@ -19,6 +19,8 @@ public class SystemConfigService {
     private final SystemConfigRepository repository;
     private final TransactionTemplate transactionTemplate;
     private final Map<String, String> cache = new ConcurrentHashMap<>();
+    private final Object cacheLock = new Object();
+    private long cacheGeneration;
 
     public SystemConfigService(SystemConfigRepository repository, TransactionTemplate transactionTemplate) {
         this.repository = repository;
@@ -26,16 +28,30 @@ public class SystemConfigService {
     }
 
     public String getString(String key, String defaultValue) {
-        String cached = cache.get(key);
-        if (cached != null) {
-            return cached;
+        while (true) {
+            long generation;
+            synchronized (cacheLock) {
+                String cached = cache.get(key);
+                if (cached != null) return cached;
+                generation = cacheGeneration;
+            }
+            SystemConfigRow row = repository.find(key);
+            synchronized (cacheLock) {
+                // A query started before a committed update must not refill
+                // the invalidated cache with its obsolete database snapshot.
+                if (generation != cacheGeneration) continue;
+                if (row == null) return defaultValue;
+                cache.put(key, row.value());
+                return row.value();
+            }
         }
-        SystemConfigRow row = repository.find(key);
-        if (row == null) {
-            return defaultValue;
+    }
+
+    private void invalidateCache() {
+        synchronized (cacheLock) {
+            cacheGeneration++;
+            cache.clear();
         }
-        cache.put(key, row.value());
-        return row.value();
     }
 
     public int getInt(String key, int defaultValue) {
@@ -73,7 +89,7 @@ public class SystemConfigService {
             }
             String normalized = normalize(row, entry.getValue());
             repository.updateValue(row.key(), normalized, updatedBy);
-            cache.remove(row.key());
+            invalidateCache();
         }
     }
 
@@ -158,9 +174,7 @@ public class SystemConfigService {
                 inTransaction.run();
             }
         });
-        for (String key : normalized.keySet()) {
-            cache.remove(key);
-        }
+        invalidateCache();
         List<SystemConfigRow> result = new ArrayList<>();
         for (String key : normalized.keySet()) {
             SystemConfigRow row = repository.find(key);

@@ -66,19 +66,22 @@ public class AdminSettingsService {
     private final DataExecutionPool executionPool;
     private final CleanupScheduleState cleanupScheduleState;
     private final AdminAuditService auditService;
+    private final com.harrystation.ingest.driver.JdbcDriverService driverService;
 
     public AdminSettingsService(
         SystemConfigService configService,
         DataRuntimeService dataRuntimeService,
         DataExecutionPool executionPool,
         CleanupScheduleState cleanupScheduleState,
-        AdminAuditService auditService
+        AdminAuditService auditService,
+        com.harrystation.ingest.driver.JdbcDriverService driverService
     ) {
         this.configService = configService;
         this.dataRuntimeService = dataRuntimeService;
         this.executionPool = executionPool;
         this.cleanupScheduleState = cleanupScheduleState;
         this.auditService = auditService;
+        this.driverService = driverService;
     }
 
     public SettingsSnapshot list() {
@@ -173,7 +176,9 @@ public class AdminSettingsService {
         for (SystemConfigRow row : rows) {
             SettingsCatalog.Definition definition = SettingsCatalog.find(row.key());
             String effectiveValue;
-            if (ConfigKeys.CLEANUP_SCHEDULE.equals(row.key())) {
+            if (ConfigKeys.STORAGE_JDBC_DIR.equals(row.key())) {
+                effectiveValue = driverService.activeDriverDirectory();
+            } else if (ConfigKeys.CLEANUP_SCHEDULE.equals(row.key())) {
                 effectiveValue = cleanupCron;
             } else if (runtimeEffective.containsKey(row.key())) {
                 effectiveValue = runtimeEffective.get(row.key());

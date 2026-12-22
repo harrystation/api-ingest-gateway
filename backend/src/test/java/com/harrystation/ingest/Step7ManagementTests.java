@@ -59,6 +59,27 @@ class Step7ManagementTests {
     @Autowired
     private RetentionCleanupService cleanupService;
 
+    @Autowired
+    private com.harrystation.ingest.config.AdminSettingsService adminSettings;
+    @Autowired
+    private com.harrystation.ingest.driver.JdbcDriverService driverService;
+
+    @Test
+    void driverDirectoryRemainsStartupValueUntilRestart() {
+        String key=ConfigKeys.STORAGE_JDBC_DIR;
+        String original=configService.getString(key,"plugins/jdbc");
+        String active=driverService.activeDriverDirectory();
+        String pending="plugins/review-pending-"+UUID.randomUUID();
+        try {
+            configService.updateValues(Map.of(key,pending),"review");
+            var item=adminSettings.list().items().stream().filter(row -> key.equals(row.key())).findFirst().orElseThrow();
+            assertEquals(pending,item.value());
+            assertEquals(active,item.effectiveValue());
+            assertTrue(item.pendingRestart());
+            assertEquals(active,driverService.activeDriverDirectory());
+        } finally {configService.updateValues(Map.of(key,original),"review-restore");}
+    }
+
     @BeforeEach
     void prepareAdmin() {
         jdbcTemplate.update("UPDATE sys_user SET must_change_password = FALSE WHERE username = 'admin'");

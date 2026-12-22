@@ -43,6 +43,7 @@ public class JdbcDriverService {
     private final DataSourceRegistry dataSourceRegistry;
     private final SystemConfigService configService;
     private final Path storageRoot;
+    private final String activeDriverDirectory;
     private final AdminAuditService auditService;
 
     public JdbcDriverService(
@@ -62,6 +63,7 @@ public class JdbcDriverService {
         this.dataSourceRegistry = dataSourceRegistry;
         this.configService = configService;
         this.storageRoot = Path.of(storageRoot).toAbsolutePath().normalize();
+        this.activeDriverDirectory = configService.getString(ConfigKeys.STORAGE_JDBC_DIR, "plugins/jdbc");
         this.auditService = auditService;
     }
 
@@ -250,8 +252,10 @@ public class JdbcDriverService {
             .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "NOT_FOUND", "驱动不存在"));
     }
 
+    public String activeDriverDirectory() { return activeDriverDirectory; }
+
     private Path driverDirectory() {
-        String configured = configService.getString(ConfigKeys.STORAGE_JDBC_DIR, "plugins/jdbc");
+        String configured = activeDriverDirectory;
         Path directory = storageRoot.resolve(configured).normalize();
         if (!directory.startsWith(storageRoot)) {
             throw new ApiException(
