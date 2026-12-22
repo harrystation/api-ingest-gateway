@@ -29,7 +29,7 @@ public record DataSourceResponse(
             record.driverId() == null ? null : Long.toString(record.driverId()),
             record.dbType(),
             driverName,
-            record.jdbcUrl(),
+            JdbcUrlPolicy.sanitizeForDisplay(record.jdbcUrl()),
             record.username(),
             record.hasPassword(),
             record.writePolicy(),

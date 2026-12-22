@@ -156,8 +156,9 @@ public class JdbcDriverService {
         boolean enabled = request.enabled() == null ? existing.enabled() : request.enabled();
         driverRepository.updateNameAndEnabled(id, name, enabled);
         if (!enabled) {
-            dataSourceRegistry.evictByDriver(id);
-            driverRegistry.evict(id);
+            // Stop new leases immediately; the loader is evicted after every
+            // in-flight connection for this driver has been returned.
+            dataSourceRegistry.retireByDriver(id);
         }
         return get(id);
     }
@@ -178,7 +179,12 @@ public class JdbcDriverService {
                 null,
                 Map.of("dataSources", dataSources));
         }
-        dataSourceRegistry.evictByDriver(id);
+        if (!dataSourceRegistry.awaitPoolsDrained(id, 5000)) {
+            throw new ApiException(
+                HttpStatus.CONFLICT,
+                "DRIVER_IN_USE",
+                "驱动仍有在途连接，请等待事务结束后重试");
+        }
         driverRegistry.evict(id);
         driverRepository.deleteById(id);
         if (existing.jarFileId() != null) {

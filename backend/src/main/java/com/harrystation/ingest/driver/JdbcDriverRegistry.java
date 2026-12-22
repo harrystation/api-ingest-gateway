@@ -34,7 +34,8 @@ public class JdbcDriverRegistry {
         JdbcDriverRecord record = repository.findById(driverId)
             .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "NOT_FOUND", "驱动不存在"));
         if (!record.enabled()) {
-            evict(driverId);
+            // Do not close the loader here: retired pools may still have
+            // in-flight connections. DataSourceRegistry evicts it after drain.
             throw new ApiException(HttpStatus.UNPROCESSABLE_ENTITY, "DRIVER_DISABLED", "驱动已停用");
         }
         LoadedDriver cached = loadedDrivers.get(driverId);
@@ -66,6 +67,22 @@ public class JdbcDriverRegistry {
         if (loaded != null) {
             loaded.close();
         }
+    }
+
+    /**
+     * Called after all pools for a driver have drained. Re-check the current
+     * record so a driver that was re-enabled while old transactions were
+     * finishing keeps its loader.
+     */
+    public void evictIfDisabled(long driverId) {
+        JdbcDriverRecord record = repository.findById(driverId).orElse(null);
+        if (record == null || !record.enabled()) {
+            evict(driverId);
+        }
+    }
+
+    public boolean isLoaded(long driverId) {
+        return loadedDrivers.containsKey(driverId);
     }
 
     @PreDestroy

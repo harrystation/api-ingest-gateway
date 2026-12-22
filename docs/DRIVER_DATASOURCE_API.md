@@ -59,7 +59,7 @@
 |---|---|
 | `name` | 唯一名称；创建必填 |
 | `driverId` | 驱动 id；创建必填；必须存在且 enabled |
-| `jdbcUrl` | 完整 JDBC URL；创建必填 |
+| `jdbcUrl` | 完整 JDBC URL；创建必填；不能内嵌已识别的用户名/密码（userinfo、password/passwd/pwd 参数、Oracle thin `user/password@`），请使用 username/password 字段 |
 | `username` | 数据库用户名 |
 | `password` | 明文密码；仅用于创建或 `passwordAction=REPLACE`，不存储、不返回 |
 | `passwordAction` | 更新时使用：`KEEP`（默认）或 `REPLACE`；`REPLACE` 需要提供 `password`；`KEEP` 同时带 `password` 返回 400 |
@@ -76,9 +76,13 @@
 - 非密码字段为 `null` 时保留现有值；`version` 不允许缺省。
 - 数据源更新成功后驱逐旧连接池，下一次使用新配置重建；创建/更新不自动执行连接测试，需显式调用 test 接口。
 - 密码使用 AES-GCM 加密存储；响应只返回 `hasPassword`，绝不返回明文或密文。
+- 创建/更新/测试连接时拒绝**已识别**的 JDBC URL 内嵌凭据，错误为 400 `VALIDATION_ERROR`。历史遗留行的 URL 若已含嵌入凭据，读取时由 `JdbcUrlPolicy` 脱敏为 `***`（例如 `user:***@host`、`PASSWORD=***`）；连接时仍使用数据库中的原始 URL。
 - 数据源删除前检查 `api_token`、`endpoint_template`、旧 `api_key` 引用；有引用返回 409 `DATASOURCE_IN_USE` 和引用计数。
-- 数据源连接使用 HikariCP + 已加载的目标 `Driver` 实例；连接关闭在 try-with-resources 中完成，删除/停用/驱动变更会驱逐对应池。
+- 数据源连接使用 HikariCP + 已加载的目标 `Driver` 实例；连接关闭在 try-with-resources 中完成。
+- **连接池安全发布**：更新数据源时先构造候选池；候选池失败不修改数据库记录、不关闭旧池。候选成功且数据库更新成功后切换当前池，旧池立即停止新租约，等在途连接全部归还（事务自然完成）后再异步关闭。数据源停用/删除、驱动停用只停止新租约，不强制关闭在途事务。
+- 驱动停用后，所有使用该驱动的当前池先退出当前映射；等旧池全部排空后再关闭驱动 classloader。驱动删除要求没有数据源引用且没有在途池。
 - 表/列元数据来自 `DatabaseMetaData`；表默认取连接当前 catalog/schema，可用查询参数覆盖；列返回真实类型、精度、可空、默认值、自增/生成列标记。
+- `DatabaseMetaData` 的 schema/table 参数是搜索模式；实现会转义 `%`、`_` 和转义符，并在结果中按 catalog/schema/table 精确二次过滤，避免 `AI_SCORE` 匹配到 `AIXSCORE` 或相似 schema 的列。
 
 数据源响应字段：
 

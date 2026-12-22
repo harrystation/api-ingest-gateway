@@ -81,16 +81,26 @@ public class DataSourceService {
             throw new ApiException(HttpStatus.CONFLICT, "VERSION_CONFLICT", "数据源已被其他操作修改，请刷新后重试");
         }
         DataSourceRecord record = build(existing, request);
+        DataSourceRegistry.PreparedPool prepared = record.enabled() ? registry.preparePool(record) : null;
         int updated;
         try {
             updated = repository.update(record, request.version());
         } catch (DataIntegrityViolationException ex) {
+            registry.discard(prepared);
             throw new ApiException(HttpStatus.CONFLICT, "ALREADY_EXISTS", "数据源名称已存在");
+        } catch (RuntimeException ex) {
+            registry.discard(prepared);
+            throw ex;
         }
         if (updated == 0) {
+            registry.discard(prepared);
             throw new ApiException(HttpStatus.CONFLICT, "VERSION_CONFLICT", "数据源已被其他操作修改，请刷新后重试");
         }
-        registry.evict(id);
+        if (record.enabled()) {
+            registry.activate(id, prepared, existing.version() + 1);
+        } else {
+            registry.retire(id);
+        }
         return get(id);
     }
 
@@ -112,10 +122,10 @@ public class DataSourceService {
                     "endpointTemplates", templates,
                     "legacyApiKeys", legacyKeys));
         }
-        registry.evict(id);
         if (repository.deleteById(id) == 0) {
             throw new ApiException(HttpStatus.NOT_FOUND, "NOT_FOUND", "数据源不存在");
         }
+        registry.retire(id);
     }
 
     public ConnectionTestResponse testUnsaved(TestConnectionRequest request) {
@@ -123,6 +133,7 @@ public class DataSourceService {
             throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "请选择驱动");
         }
         String jdbcUrl = requireText(request.jdbcUrl(), "JDBC URL 不能为空", 1000);
+        JdbcUrlPolicy.rejectEmbeddedCredentials(jdbcUrl);
         JdbcDriverRecord driver = requireEnabledDriver(request.driverId());
         int timeout = validateTimeout(request.connectionTimeoutMs());
         DataSourceRecord transientRecord = new DataSourceRecord(
@@ -172,6 +183,7 @@ public class DataSourceService {
             request.jdbcUrl() != null ? request.jdbcUrl() : (existing == null ? null : existing.jdbcUrl()),
             "JDBC URL 不能为空",
             1000);
+        JdbcUrlPolicy.rejectEmbeddedCredentials(jdbcUrl);
 
         String username = request.username() != null
             ? trimToNull(request.username())

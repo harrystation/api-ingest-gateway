@@ -10,7 +10,7 @@ Step 2 管理接口：[docs/DRIVER_DATASOURCE_API.md](DRIVER_DATASOURCE_API.md)
 | 步骤 | 内容 | 状态 |
 |---|---|---|
 | 1 | 基线与契约 | 已完成（已 review） |
-| 2 | 驱动与数据源 | 实现完成，待 review |
+| 2 | 驱动与数据源 | review 修复完成，待 review |
 | 3 | 登录与 token | 未开始 |
 | 4 | JSON + INSERT 最小链路 | 未开始 |
 | 5 | 完整 CRUD | 未开始 |
@@ -79,3 +79,11 @@ Step 2 管理接口：[docs/DRIVER_DATASOURCE_API.md](DRIVER_DATASOURCE_API.md)
 ## 历史说明
 
 在 8 步节奏确定之前，仓库已有一个前置提交 `213094f`（V2 元数据库基础和认证基础，含 JWT/refresh/拦截器）。用户已确认保留该提交、不改写历史；后续继续按上面步骤推进。用户 review 时另说明服务端口记为 `3316`。
+
+## 元数据库环境与第 2 步补充验收（用户确认）
+
+- 开发和常规快速测试使用 H2 元数据库；生产使用独立 MySQL 元数据库（可复用已有 MySQL 实例中的独立库与账号），不能把目标业务库与元数据库混为一谈。
+- 第 2 步已增加真实 MySQL 的 Flyway 迁移验证，H2 的 MODE=MySQL 不替代该验证；验证记录见 [docs/MYSQL_MIGRATION_VERIFICATION.md](MYSQL_MIGRATION_VERIFICATION.md)。
+- 使用隔离、可丢弃的测试 schema，不连接生产库、不清理用户现有库。配置凭据从环境变量注入，不提交密码。
+- 已实际验证（2026-12-22，MySQL 8.3.0）：空 MySQL schema 应用全部迁移并启动；V1 旧结构及代表性旧用户/数据源/API Key 数据升级到当前结构；外键、配置默认值及旧数据转换正确；重复执行不重复迁移、不重置旧 BCrypt 密码哈希；实际打包应用重复启动不重复迁移，修改管理员密码后旧密码登录失败、新密码成功。临时 schema 已删除。
+- 生产 MySQL 配置示例仍需在部署步骤中按环境变量方式补充；本次验证未改动生产配置。
