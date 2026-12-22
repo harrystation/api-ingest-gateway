@@ -1,0 +1,1745 @@
+openapi: 3.0.3
+info:
+  title: AI Ingest Gateway API
+  version: 0.3.0
+  description: |
+    Step 3 contract for admin authentication, users, machine tokens, JDBC drivers and data sources.
+
+    Implemented in Step 3:
+    - Spring MVC interceptor + JWT access token admin authentication
+    - Rotating opaque refresh tokens with CSRF and Origin checks
+    - Registration switch, password change/reset, account disable
+    - Machine token management and reusable machine-token authentication/scope services
+    - Driver and data-source administration, plus metadata browsing
+
+    Contract-only (not implemented in Step 3):
+    - `POST /api/v1/data` is shown for Step 4 planning and is marked
+      `x-implementation-status: contract-only`.
+
+    Legacy compatibility:
+    - `POST /api/insert` and `/api/admin/api-keys` remain available for existing clients.
+servers:
+  - url: http://127.0.0.1:3316
+    description: Local gateway (server.port=3316)
+tags:
+  - name: Auth
+  - name: Users
+  - name: Tokens
+  - name: InputPlugins
+  - name: Drivers
+  - name: DataSources
+  - name: Legacy
+  - name: DataAPI
+  - name: Logs
+
+paths:
+  /api/auth/login:
+    post:
+      tags: [Auth]
+      summary: Login with username and password
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: Logged in; access token is returned in JSON and refresh token is set as an HttpOnly cookie.
+          headers:
+            Set-Cookie:
+              description: Contains refresh_token (HttpOnly, Secure in production, SameSite=Strict, Path=/api/auth) and csrf_token (readable, SameSite=Strict, Path=/).
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /api/auth/refresh:
+    post:
+      tags: [Auth]
+      summary: Rotate refresh token and issue a new access token
+      description: Requires the refresh_token cookie, the csrf_token cookie and a matching X-CSRF-Token header. A consumed or revoked token fails; replaying a consumed token revokes the whole family.
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+        - $ref: '#/components/parameters/Origin'
+      security:
+        - refreshCookie: []
+      responses:
+        '200':
+          description: New access token returned; Set-Cookie rotates refresh_token.
+          headers:
+            Set-Cookie:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/auth/logout:
+    post:
+      tags: [Auth]
+      summary: Revoke the current refresh token family and clear cookies
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+        - $ref: '#/components/parameters/Origin'
+      security:
+        - refreshCookie: []
+      responses:
+        '200':
+          description: Cookies cleared and refresh session revoked.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageResponse'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/auth/register:
+    post:
+      tags: [Auth]
+      summary: Self-registration (only when auth.registration.enabled=true)
+      description: Body is limited to username and password. New users always receive role USER; role self-assignment is rejected.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+      responses:
+        '200':
+          description: User created (role USER).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/auth/public-config:
+    get:
+      tags: [Auth]
+      summary: Public authentication configuration
+      responses:
+        '200':
+          description: Current registration switch.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [registrationEnabled]
+                properties:
+                  registrationEnabled:
+                    type: boolean
+
+  /api/auth/me:
+    get:
+      tags: [Auth]
+      summary: Current authenticated user
+      security:
+        - adminBearer: []
+      responses:
+        '200':
+          description: Current user.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/auth/change-password:
+    post:
+      tags: [Auth]
+      summary: Change own password
+      description: Increments token_version and revokes all refresh tokens in the same transaction; the current access token becomes invalid.
+      security:
+        - adminBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChangePasswordRequest'
+      responses:
+        '200':
+          description: Password changed; cookies cleared by the server.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/admin/users:
+    get:
+      tags: [Users]
+      summary: List users
+      security:
+        - adminBearer: []
+      responses:
+        '200':
+          description: Users
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/UserResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags: [Users]
+      summary: Create user
+      security:
+        - adminBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateUserRequest'
+      responses:
+        '200':
+          description: User created (must change password on first login).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/admin/users/{id}:
+    parameters:
+      - $ref: '#/components/parameters/UserId'
+    get:
+      tags: [Users]
+      summary: Get user
+      security:
+        - adminBearer: []
+      responses:
+        '200':
+          description: User
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      tags: [Users]
+      summary: Change role or enabled state
+      description: Disabling or changing role invalidates existing access tokens and revokes refresh tokens.
+      security:
+        - adminBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateUserRequest'
+      responses:
+        '200':
+          description: Updated user
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/admin/users/{id}/reset-password:
+    parameters:
+      - $ref: '#/components/parameters/UserId'
+    post:
+      tags: [Users]
+      summary: Reset password
+      description: Sets must_change_password, increments token_version and revokes refresh tokens.
+      security:
+        - adminBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResetPasswordRequest'
+      responses:
+        '200':
+          description: Password reset
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/admin/tokens:
+    get:
+      tags: [Tokens]
+      summary: List machine tokens
+      description: Returns metadata and token prefixes only; never plaintext or hashes.
+      security:
+        - adminBearer: []
+      responses:
+        '200':
+          description: Tokens
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ApiTokenResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags: [Tokens]
+      summary: Create machine token
+      description: Plaintext token is returned once in the response. Allowed tables use exact structured identities; omitted catalog/schema normalize to null.
+      security:
+        - adminBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApiTokenRequest'
+      responses:
+        '200':
+          description: Created token and one-time plaintext value.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiTokenSecretResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          description: Referenced data source is disabled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /api/admin/tokens/{id}:
+    parameters:
+      - $ref: '#/components/parameters/TokenId'
+    get:
+      tags: [Tokens]
+      summary: Get machine token
+      security:
+        - adminBearer: []
+      responses:
+        '200':
+          description: Token metadata; no plaintext or hash
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiTokenResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      tags: [Tokens]
+      summary: Update machine token configuration
+      description: Revoked tokens cannot be modified or re-enabled. Full replacement semantics apply except enabled defaults to the existing value when omitted.
+      security:
+        - adminBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApiTokenRequest'
+      responses:
+        '200':
+          description: Updated token metadata
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiTokenResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+    delete:
+      tags: [Tokens]
+      summary: Revoke machine token
+      description: Revocation is permanent and retained in the record; it cannot be undone by enabling the token.
+      security:
+        - adminBearer: []
+      responses:
+        '200':
+          description: Token revoked
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/admin/tokens/{id}/rotate:
+    parameters:
+      - $ref: '#/components/parameters/TokenId'
+    post:
+      tags: [Tokens]
+      summary: Rotate machine token
+      description: Inserts a replacement token and revokes the old token in one transaction. Plaintext is returned once.
+      security:
+        - adminBearer: []
+      responses:
+        '200':
+          description: Replacement token and its metadata
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiTokenSecretResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/admin/input-plugins:
+    get:
+      tags: [InputPlugins]
+      summary: List installed input plugins
+      security:
+        - adminBearer: []
+      responses:
+        '200':
+          description: Installed plugins and supported operations
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/InputPluginDescriptor'
+
+  /api/admin/jdbc-drivers:
+    get:
+      tags: [Drivers]
+      summary: List JDBC drivers
+      security:
+        - adminBearer: []
+      responses:
+        '200':
+          description: Built-in and uploaded drivers
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/DriverResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/admin/jdbc-drivers/upload:
+    post:
+      tags: [Drivers]
+      summary: Upload a JDBC driver jar
+      security:
+        - adminBearer: []
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file, code, name, driverClass]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                code:
+                  type: string
+                  pattern: '^[a-z][a-z0-9_-]{1,31}$'
+                name:
+                  type: string
+                driverClass:
+                  type: string
+                versionLabel:
+                  type: string
+      responses:
+        '200':
+          description: Uploaded driver
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DriverResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '413':
+          description: Driver jar exceeds configured upload limit
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/admin/jdbc-drivers/{id}:
+    parameters:
+      - $ref: '#/components/parameters/DriverId'
+    get:
+      tags: [Drivers]
+      summary: Get JDBC driver
+      security:
+        - adminBearer: []
+      responses:
+        '200':
+          description: Driver
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DriverResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      tags: [Drivers]
+      summary: Update driver name or enabled state
+      security:
+        - adminBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateDriverRequest'
+      responses:
+        '200':
+          description: Updated driver
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DriverResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      tags: [Drivers]
+      summary: Delete uploaded driver
+      security:
+        - adminBearer: []
+      responses:
+        '200':
+          description: Driver deleted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageResponse'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/admin/datasources:
+    get:
+      tags: [DataSources]
+      summary: List data sources
+      security:
+        - adminBearer: []
+      responses:
+        '200':
+          description: Data sources with masked credentials
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/DataSourceResponse'
+    post:
+      tags: [DataSources]
+      summary: Create data source
+      security:
+        - adminBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DataSourceRequest'
+      responses:
+        '200':
+          description: Created data source
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DataSourceResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          description: Driver or data-source configuration is not usable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /api/admin/datasources/{id}:
+    parameters:
+      - $ref: '#/components/parameters/DataSourceId'
+    get:
+      tags: [DataSources]
+      summary: Get data source
+      security:
+        - adminBearer: []
+      responses:
+        '200':
+          description: Data source
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DataSourceResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      tags: [DataSources]
+      summary: Update data source
+      description: Requires the current version; non-password null fields keep existing values. New pool publication is version-guarded and old pools drain after in-flight leases finish.
+      security:
+        - adminBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DataSourceRequest'
+      responses:
+        '200':
+          description: Updated data source
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DataSourceResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+    delete:
+      tags: [DataSources]
+      summary: Delete data source
+      security:
+        - adminBearer: []
+      responses:
+        '200':
+          description: Deleted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageResponse'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/admin/datasources/test:
+    post:
+      tags: [DataSources]
+      summary: Test unsaved connection parameters
+      security:
+        - adminBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TestConnectionRequest'
+      responses:
+        '200':
+          description: Connection succeeded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConnectionTestResponse'
+        '422':
+          description: Connection failed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /api/admin/datasources/{id}/test:
+    parameters:
+      - $ref: '#/components/parameters/DataSourceId'
+    post:
+      tags: [DataSources]
+      summary: Test saved data source
+      security:
+        - adminBearer: []
+      responses:
+        '200':
+          description: Connection succeeded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConnectionTestResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          description: Connection failed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /api/admin/datasources/{id}/tables:
+    parameters:
+      - $ref: '#/components/parameters/DataSourceId'
+      - name: catalog
+        in: query
+        schema:
+          type: string
+      - name: schema
+        in: query
+        schema:
+          type: string
+    get:
+      tags: [DataSources]
+      summary: List real table metadata
+      description: Schema/table search-pattern characters are escaped and results are exact-filtered to the requested catalog/schema.
+      security:
+        - adminBearer: []
+      responses:
+        '200':
+          description: Tables
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TableListResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          description: Metadata read failed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /api/admin/datasources/{id}/columns:
+    parameters:
+      - $ref: '#/components/parameters/DataSourceId'
+      - name: catalog
+        in: query
+        schema:
+          type: string
+      - name: schema
+        in: query
+        schema:
+          type: string
+      - name: table
+        in: query
+        required: true
+        schema:
+          type: string
+    get:
+      tags: [DataSources]
+      summary: List real column metadata for an exact table identity
+      security:
+        - adminBearer: []
+      responses:
+        '200':
+          description: Columns
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ColumnListResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '422':
+          description: Metadata read failed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /api/admin/logs:
+    get:
+      tags: [Logs]
+      summary: List legacy ingest call logs
+      security:
+        - adminBearer: []
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 100
+      responses:
+        '200':
+          description: Legacy insert call logs
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    id:
+                      type: integer
+                    apiKeyId:
+                      type: integer
+                      nullable: true
+                    dataSourceId:
+                      type: integer
+                      nullable: true
+                    tableName:
+                      type: string
+                    requestId:
+                      type: string
+                    rowCount:
+                      type: integer
+                    affectedRows:
+                      type: integer
+                    status:
+                      type: string
+                    errorMessage:
+                      type: string
+                    durationMs:
+                      type: integer
+                    createdAt:
+                      type: string
+                      format: date-time
+
+  /api/admin/api-keys:
+    get:
+      tags: [Legacy]
+      summary: List legacy API keys
+      description: Compatibility endpoint for the old /api/insert flow. Prefer /api/admin/tokens for new integrations.
+      security:
+        - adminBearer: []
+      responses:
+        '200':
+          description: Legacy API keys
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/LegacyApiKeyResponse'
+    post:
+      tags: [Legacy]
+      summary: Create legacy API key
+      security:
+        - adminBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LegacyApiKeyCreateRequest'
+      responses:
+        '200':
+          description: Legacy key created; plaintext key returned once
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LegacyApiKeyResponse'
+
+  /api/admin/api-keys/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          format: int64
+    put:
+      tags: [Legacy]
+      summary: Update legacy API key
+      security:
+        - adminBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LegacyApiKeyUpdateRequest'
+      responses:
+        '200':
+          description: Updated legacy key
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LegacyApiKeyResponse'
+    delete:
+      tags: [Legacy]
+      summary: Delete legacy API key
+      security:
+        - adminBearer: []
+      responses:
+        '200':
+          description: Deleted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LegacyMessageResponse'
+
+  /api/insert:
+    post:
+      tags: [Legacy]
+      summary: Legacy insert endpoint
+      description: Keeps the existing X-API-Key and old numeric-code response formats.
+      security:
+        - legacyApiKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [table, insert_data]
+              properties:
+                requestId:
+                  type: string
+                table:
+                  type: string
+                insert_data:
+                  oneOf:
+                    - type: object
+                    - type: array
+                      items:
+                        type: object
+      responses:
+        '200':
+          description: Legacy success
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                  message:
+                    type: string
+                  requestId:
+                    type: string
+                  table:
+                    type: string
+                  rows:
+                    type: integer
+                  affected:
+                    type: integer
+        '401':
+          description: Legacy numeric error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LegacyErrorResponse'
+
+  /api/v1/data:
+    post:
+      tags: [DataAPI]
+      summary: Planned unified data API
+      description: Contract design for Step 4; not implemented in Step 3. The machine token (not an administrator access JWT) will be required.
+      x-implementation-status: contract-only
+      security:
+        - machineBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DataRequest'
+      responses:
+        '200':
+          description: Contract design; not implemented in Step 3
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiDataResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+components:
+  securitySchemes:
+    adminBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Administrator/user access token issued by /api/auth/login or /api/auth/refresh. Machine tokens are not accepted here.
+    refreshCookie:
+      type: apiKey
+      in: cookie
+      name: refresh_token
+      description: Opaque HttpOnly refresh cookie. Requires the csrf_token cookie plus X-CSRF-Token header.
+    legacyApiKey:
+      type: apiKey
+      in: header
+      name: X-API-Key
+      description: Legacy API key for /api/insert.
+    machineBearer:
+      type: http
+      scheme: bearer
+      description: Opaque machine token (igt_...) for the planned data API; Step 3 defines authentication/scope services but does not expose /api/v1/data.
+
+  parameters:
+    CsrfToken:
+      name: X-CSRF-Token
+      in: header
+      required: true
+      schema:
+        type: string
+      description: Must equal the csrf_token cookie value.
+    Origin:
+      name: Origin
+      in: header
+      required: false
+      schema:
+        type: string
+      description: If present, must match app.security.allowed-origins.
+    UserId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: integer
+        format: int64
+    DriverId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: integer
+        format: int64
+    DataSourceId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: integer
+        format: int64
+    TokenId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: integer
+        format: int64
+
+  responses:
+    BadRequest:
+      description: Request validation failed
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Unauthorized:
+      description: Missing, invalid, expired or revoked credential
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Forbidden:
+      description: Authenticated but not allowed, or origin/CSRF/registration rejected
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Conflict:
+      description: Version, uniqueness, revocation or reference conflict
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    TooManyRequests:
+      description: Login is temporarily locked; Retry-After header is present
+      headers:
+        Retry-After:
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+
+  schemas:
+    ErrorResponse:
+      type: object
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        traceId:
+          type: string
+          nullable: true
+        requestId:
+          type: string
+          nullable: true
+        sqlState:
+          type: string
+          nullable: true
+        vendorCode:
+          type: integer
+          nullable: true
+        details:
+          type: object
+          additionalProperties: true
+          nullable: true
+
+    MessageResponse:
+      type: object
+      required: [message]
+      properties:
+        message:
+          type: string
+
+    LoginRequest:
+      type: object
+      required: [username, password]
+      properties:
+        username:
+          type: string
+        password:
+          type: string
+
+    RegisterRequest:
+      type: object
+      additionalProperties: false
+      required: [username, password]
+      properties:
+        username:
+          type: string
+          minLength: 3
+          maxLength: 64
+          pattern: '^[A-Za-z0-9_.-]+$'
+        password:
+          type: string
+          minLength: 8
+          maxLength: 128
+
+    ChangePasswordRequest:
+      type: object
+      required: [oldPassword, newPassword]
+      properties:
+        oldPassword:
+          type: string
+        newPassword:
+          type: string
+          minLength: 8
+          maxLength: 128
+
+    AuthResponse:
+      type: object
+      required: [accessToken, tokenType, expiresIn, csrfToken, user]
+      properties:
+        accessToken:
+          type: string
+        tokenType:
+          type: string
+          example: Bearer
+        expiresIn:
+          type: integer
+        csrfToken:
+          type: string
+        user:
+          $ref: '#/components/schemas/UserResponse'
+
+    UserResponse:
+      type: object
+      required: [id, username, role, enabled, mustChangePassword]
+      properties:
+        id:
+          type: string
+        username:
+          type: string
+        role:
+          type: string
+          enum: [ADMIN, USER]
+        enabled:
+          type: boolean
+        mustChangePassword:
+          type: boolean
+
+    CreateUserRequest:
+      type: object
+      required: [username, password]
+      properties:
+        username:
+          type: string
+        password:
+          type: string
+          minLength: 8
+          maxLength: 128
+        role:
+          type: string
+          enum: [ADMIN, USER]
+        enabled:
+          type: boolean
+
+    UpdateUserRequest:
+      type: object
+      properties:
+        role:
+          type: string
+          enum: [ADMIN, USER]
+        enabled:
+          type: boolean
+
+    ResetPasswordRequest:
+      type: object
+      required: [newPassword]
+      properties:
+        newPassword:
+          type: string
+          minLength: 8
+          maxLength: 128
+
+    DataOperation:
+      type: string
+      enum: [INSERT, SELECT, UPDATE, DELETE]
+
+    TableIdentity:
+      type: object
+      required: [table]
+      additionalProperties: false
+      properties:
+        catalog:
+          type: string
+          nullable: true
+          description: Omitted/blank normalizes to null.
+        schema:
+          type: string
+          nullable: true
+          description: Omitted/blank normalizes to null.
+        table:
+          type: string
+
+    ApiTokenRequest:
+      type: object
+      required: [name, dataSourceId, allowedTables, allowedOperations]
+      properties:
+        name:
+          type: string
+          maxLength: 128
+        dataSourceId:
+          type: integer
+          format: int64
+        inputPluginCode:
+          type: string
+          default: json
+        allowedTables:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/TableIdentity'
+        allowedOperations:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/DataOperation'
+        enabled:
+          type: boolean
+        expiresAt:
+          type: string
+          format: date-time
+          nullable: true
+
+    ApiTokenResponse:
+      type: object
+      required:
+        - id
+        - name
+        - dataSourceId
+        - inputPluginCode
+        - allowedTables
+        - allowedOperations
+        - tokenPrefix
+        - enabled
+        - revoked
+        - expired
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        dataSourceId:
+          type: string
+        inputPluginCode:
+          type: string
+        allowedTables:
+          type: array
+          items:
+            $ref: '#/components/schemas/TableIdentity'
+        allowedOperations:
+          type: array
+          items:
+            $ref: '#/components/schemas/DataOperation'
+        tokenPrefix:
+          type: string
+        enabled:
+          type: boolean
+        revoked:
+          type: boolean
+        expired:
+          type: boolean
+        expiresAt:
+          type: string
+          format: date-time
+          nullable: true
+        revokedAt:
+          type: string
+          format: date-time
+          nullable: true
+        lastUsedAt:
+          type: string
+          format: date-time
+          nullable: true
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    ApiTokenSecretResponse:
+      type: object
+      required: [token, tokenInfo]
+      properties:
+        token:
+          type: string
+          description: Plaintext token, returned only on create or rotate.
+        tokenInfo:
+          $ref: '#/components/schemas/ApiTokenResponse'
+
+    InputPluginDescriptor:
+      type: object
+      properties:
+        code:
+          type: string
+        name:
+          type: string
+        version:
+          type: string
+        contentTypes:
+          type: array
+          items:
+            type: string
+        operations:
+          type: array
+          items:
+            $ref: '#/components/schemas/DataOperation'
+        source:
+          type: string
+
+    DriverResponse:
+      type: object
+      properties:
+        id:
+          type: string
+        code:
+          type: string
+        name:
+          type: string
+        driverClass:
+          type: string
+        versionLabel:
+          type: string
+          nullable: true
+        builtin:
+          type: boolean
+        enabled:
+          type: boolean
+        lifecycleStatus:
+          type: string
+        jarFileName:
+          type: string
+          nullable: true
+        jarSizeBytes:
+          type: integer
+          format: int64
+          nullable: true
+        jarSha256:
+          type: string
+          nullable: true
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    UpdateDriverRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          maxLength: 128
+        enabled:
+          type: boolean
+
+    PasswordAction:
+      type: string
+      enum: [KEEP, REPLACE]
+
+    WritePolicy:
+      type: string
+      enum: [REQUIRE_TRANSACTION, ALLOW_NON_TRANSACTIONAL]
+
+    DataSourceRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          maxLength: 128
+        driverId:
+          type: integer
+          format: int64
+        jdbcUrl:
+          type: string
+          maxLength: 1000
+          description: Must not contain recognized embedded credentials.
+        username:
+          type: string
+          maxLength: 128
+        password:
+          type: string
+          maxLength: 512
+          writeOnly: true
+        passwordAction:
+          $ref: '#/components/schemas/PasswordAction'
+        version:
+          type: integer
+          format: int64
+          description: Required on update for optimistic locking.
+        writePolicy:
+          $ref: '#/components/schemas/WritePolicy'
+        poolMax:
+          type: integer
+          minimum: 1
+          maximum: 100
+        poolMin:
+          type: integer
+          minimum: 0
+          maximum: 100
+        maxConcurrency:
+          type: integer
+          minimum: 1
+          maximum: 100
+        connectionTimeoutMs:
+          type: integer
+          minimum: 500
+          maximum: 60000
+        timezone:
+          type: string
+          maxLength: 64
+          nullable: true
+        enabled:
+          type: boolean
+
+    DataSourceResponse:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        driverId:
+          type: string
+          nullable: true
+        driverCode:
+          type: string
+        driverName:
+          type: string
+          nullable: true
+        jdbcUrl:
+          type: string
+        username:
+          type: string
+          nullable: true
+        hasPassword:
+          type: boolean
+        writePolicy:
+          $ref: '#/components/schemas/WritePolicy'
+        poolMax:
+          type: integer
+        poolMin:
+          type: integer
+        maxConcurrency:
+          type: integer
+        connectionTimeoutMs:
+          type: integer
+        timezone:
+          type: string
+          nullable: true
+        enabled:
+          type: boolean
+        version:
+          type: integer
+          format: int64
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    TestConnectionRequest:
+      type: object
+      properties:
+        driverId:
+          type: integer
+          format: int64
+        jdbcUrl:
+          type: string
+        username:
+          type: string
+        password:
+          type: string
+          writeOnly: true
+        connectionTimeoutMs:
+          type: integer
+
+    ConnectionTestResponse:
+      type: object
+      properties:
+        productName:
+          type: string
+        productVersion:
+          type: string
+
+    TableMetadata:
+      type: object
+      properties:
+        catalog:
+          type: string
+          nullable: true
+        schema:
+          type: string
+          nullable: true
+        table:
+          type: string
+        type:
+          type: string
+
+    TableListResponse:
+      type: object
+      required: [tables, truncated]
+      properties:
+        tables:
+          type: array
+          items:
+            $ref: '#/components/schemas/TableMetadata'
+        truncated:
+          type: boolean
+
+    ColumnMetadata:
+      type: object
+      properties:
+        columnName:
+          type: string
+        typeName:
+          type: string
+        sqlType:
+          type: integer
+        columnSize:
+          type: integer
+        decimalDigits:
+          type: integer
+          nullable: true
+        nullable:
+          type: boolean
+        defaultValue:
+          type: string
+          nullable: true
+        autoIncrement:
+          type: boolean
+        generated:
+          type: boolean
+        ordinalPosition:
+          type: integer
+
+    ColumnListResponse:
+      type: object
+      required: [columns]
+      properties:
+        columns:
+          type: array
+          items:
+            $ref: '#/components/schemas/ColumnMetadata'
+
+    LegacyApiKeyCreateRequest:
+      type: object
+      required: [name, dataSourceId, allowedTables]
+      properties:
+        name:
+          type: string
+          maxLength: 128
+        dataSourceId:
+          type: integer
+          format: int64
+        allowedTables:
+          type: array
+          minItems: 1
+          items:
+            type: string
+
+    LegacyApiKeyUpdateRequest:
+      type: object
+      required: [name, allowedTables]
+      properties:
+        name:
+          type: string
+          maxLength: 128
+        allowedTables:
+          type: array
+          minItems: 1
+          items:
+            type: string
+        enabled:
+          type: boolean
+
+    LegacyApiKeyResponse:
+      type: object
+      properties:
+        id:
+          type: integer
+          format: int64
+        name:
+          type: string
+        dataSourceId:
+          type: integer
+          format: int64
+        keyPrefix:
+          type: string
+        allowedTables:
+          type: array
+          items:
+            type: string
+        enabled:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        key:
+          type: string
+          description: Plaintext legacy key returned only once on creation.
+
+    LegacyMessageResponse:
+      type: object
+      properties:
+        code:
+          type: integer
+        message:
+          type: string
+
+    LegacyErrorResponse:
+      type: object
+      properties:
+        code:
+          type: integer
+        message:
+          type: string
+
+    WhereCondition:
+      type: object
+      required: [column, op]
+      properties:
+        column:
+          type: string
+        op:
+          type: string
+          enum: [eq, in, isNull, isNotNull]
+        value: {}
+        values:
+          type: array
+          nullable: true
+          items: {}
+
+    DataRequest:
+      type: object
+      description: Contract design from docs/API_CONTRACT.md; not implemented in Step 3.
+      properties:
+        requestId:
+          type: string
+          maxLength: 128
+        operation:
+          $ref: '#/components/schemas/DataOperation'
+        table:
+          type: string
+        catalog:
+          type: string
+          nullable: true
+        schema:
+          type: string
+          nullable: true
+        rows:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+        columns:
+          type: array
+          items:
+            type: string
+        values:
+          type: object
+          additionalProperties: true
+        where:
+          type: array
+          items:
+            $ref: '#/components/schemas/WhereCondition'
+        limit:
+          type: integer
+
+    ApiDataResponse:
+      type: object
+      description: Contract design; not implemented in Step 3.
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        traceId:
+          type: string
+        requestId:
+          type: string
+        data:
+          type: object
+          additionalProperties: true

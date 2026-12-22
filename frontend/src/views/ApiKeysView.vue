@@ -1,7 +1,7 @@
 <template>
   <div>
     <div class="page-header">
-      <h2>API Key</h2>
+      <h2>旧 API Key（兼容 /api/insert）</h2>
       <el-button type="primary" @click="openCreate">创建 API Key</el-button>
     </div>
 
@@ -133,7 +133,7 @@ function resetForm() {
 }
 
 function datasourceName(id) {
-  const found = datasources.value.find((item) => item.id === id)
+  const found = datasources.value.find((item) => String(item.id) === String(id))
   return found ? found.name : `#${id}`
 }
 
@@ -159,7 +159,8 @@ async function loadTables(datasourceId) {
   }
   tablesLoading.value = true
   try {
-    tables.value = await api.listTables(datasourceId)
+    const metadata = await api.listTables(datasourceId)
+    tables.value = [...new Set(metadata.map((table) => table.table).filter(Boolean))]
   } catch (error) {
     ElMessage.error(errorMessage(error))
   } finally {
@@ -176,7 +177,7 @@ function openCreate() {
 function openEdit(row) {
   Object.assign(form, {
     name: row.name,
-    dataSourceId: row.dataSourceId,
+    dataSourceId: String(row.dataSourceId),
     allowedTables: [...(row.allowedTables || [])],
     enabled: row.enabled,
   })
@@ -215,7 +216,7 @@ async function save() {
     } else {
       const created = await api.createApiKey({
         name: form.name.trim(),
-        dataSourceId: form.dataSourceId,
+        dataSourceId: Number(form.dataSourceId),
         allowedTables: form.allowedTables,
       })
       rawKey.value = created.key

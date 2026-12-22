@@ -69,6 +69,8 @@ Step 2 管理接口：[docs/DRIVER_DATASOURCE_API.md](DRIVER_DATASOURCE_API.md)
 4. 认证/注册/改密/refresh/CSRF 的自动化测试不足，编译和手工验证不等于验收；第 3 步补齐。
 5. OpenAPI 全文尚未生成；最迟在第 3 步前端正式接入新接口前补齐。
 
+> **Step 3 状态（待 review）**：登录、注册开关、首次改密、JWT/refresh 会话、登录失败锁定、机器 Token 管理和可复用 Token 认证/作用域服务、OpenAPI、管理前端恢复已完成。refresh 事务/并发/重放/改密与停用竞态测试已补齐；真实前端联调记录和测试命令见 [docs/STEP3_ACCEPTANCE.md](STEP3_ACCEPTANCE.md)。endpoint 模板在本步按“可选”未实现，留在后续配置/管理页面步骤。
+
 ## 后续非阻塞改进
 
 - `LegacyIngestExceptionHandler.safeFrameworkMessage` 目前仍使用框架 `ProblemDetail` 的 detail 文本；后续应按异常类型映射固定安全消息，避免框架异常携带用户输入。

@@ -2,7 +2,7 @@
   <div class="login-page">
     <el-card class="login-card" shadow="always">
       <div class="brand">AI 写入网关</div>
-      <div class="subtitle">管理员登录</div>
+      <div class="subtitle">账号登录</div>
       <el-form label-position="top" @submit.prevent>
         <el-form-item label="用户名">
           <el-input
@@ -24,12 +24,16 @@
         </el-form-item>
         <el-button type="primary" class="submit" :loading="loading" @click="submit">登录</el-button>
       </el-form>
+      <div v-if="registrationEnabled" class="register-link">
+        还没有账号？
+        <router-link to="/register">注册</router-link>
+      </div>
     </el-card>
   </div>
 </template>
 
 <script setup>
-import { reactive, ref } from 'vue'
+import { onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { api, errorMessage } from '../api'
@@ -37,6 +41,7 @@ import { api, errorMessage } from '../api'
 const router = useRouter()
 const form = reactive({ username: '', password: '' })
 const loading = ref(false)
+const registrationEnabled = ref(false)
 
 async function submit() {
   if (!form.username || !form.password) {
@@ -45,14 +50,29 @@ async function submit() {
   }
   loading.value = true
   try {
-    await api.login(form.username, form.password)
-    await router.push('/datasources')
+    const data = await api.login(form.username, form.password)
+    if (data.user?.mustChangePassword) {
+      await router.push('/change-password')
+    } else if (data.user?.role !== 'ADMIN') {
+      await router.push('/no-access')
+    } else {
+      await router.push('/datasources')
+    }
   } catch (error) {
     ElMessage.error(errorMessage(error))
   } finally {
     loading.value = false
   }
 }
+
+onMounted(async () => {
+  try {
+    const config = await api.publicConfig()
+    registrationEnabled.value = Boolean(config.registrationEnabled)
+  } catch {
+    registrationEnabled.value = false
+  }
+})
 </script>
 
 <style scoped>
@@ -84,5 +104,17 @@ async function submit() {
 
 .submit {
   width: 100%;
+}
+
+.register-link {
+  margin-top: 18px;
+  text-align: center;
+  color: #909399;
+  font-size: 14px;
+}
+
+.register-link a {
+  color: #409eff;
+  text-decoration: none;
 }
 </style>

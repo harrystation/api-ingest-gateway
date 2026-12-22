@@ -56,6 +56,18 @@ public class UserRepository {
             .findFirst();
     }
 
+    public Optional<UserRecord> findByIdForUpdate(long id) {
+        return jdbcTemplate.query(SELECT_COLUMNS + " WHERE id = ? FOR UPDATE", ROW_MAPPER, id)
+            .stream()
+            .findFirst();
+    }
+
+    public Optional<UserRecord> findByUsernameForUpdate(String username) {
+        return jdbcTemplate.query(SELECT_COLUMNS + " WHERE username = ? FOR UPDATE", ROW_MAPPER, username)
+            .stream()
+            .findFirst();
+    }
+
     public long insert(
         String username,
         String passwordHash,

@@ -4,6 +4,7 @@
 架构基线：[docs/ARCHITECTURE_BLUEPRINT.md](ARCHITECTURE_BLUEPRINT.md)  
 DTO 代码目录：`backend/src/main/java/com/harrystation/ingest/data/dto/`  
 Step 2 驱动/数据源管理接口：[docs/DRIVER_DATASOURCE_API.md](DRIVER_DATASOURCE_API.md)
+Step 3 认证、用户、机器 Token、驱动/数据源 OpenAPI：[docs/openapi.yaml](openapi.yaml)
 
 ## 1. 通用约定
 
@@ -209,7 +210,7 @@ DELETE 的 `operation` 为 `DELETE`。写操作为 0 行受影响时仍为成功
 | 409 | `VERSION_CONFLICT` / `TARGET_CONSTRAINT_VIOLATION` / `TARGET_DEADLOCK` | 版本冲突、约束、死锁 |
 | 413/415 | `PAYLOAD_TOO_LARGE` / `UNSUPPORTED_MEDIA_TYPE` | 大小、Content-Type 与插件不匹配 |
 | 422 | `TRANSACTION_UNSUPPORTED` / `ATOMIC_BATCH_UNSUPPORTED` / `TYPE_UNSUPPORTED` / `CAPABILITY_UNSUPPORTED` | 能力/类型/策略不支持 |
-| 429 | `DATA_INTAKE_BUSY` / `DATA_INTAKE_MEMORY_LIMIT` / `DATA_QUEUE_FULL` / `DATA_QUEUE_TIMEOUT` / `DATA_QUEUE_MEMORY_LIMIT` | 接收/排队容量不足；附 Retry-After |
+| 429 | `LOGIN_LOCKED` / `DATA_INTAKE_BUSY` / `DATA_INTAKE_MEMORY_LIMIT` / `DATA_QUEUE_FULL` / `DATA_QUEUE_TIMEOUT` / `DATA_QUEUE_MEMORY_LIMIT` | 登录锁定或接收/排队容量不足；附 Retry-After |
 | 502 | `TARGET_SQL_ERROR` | 其他目标数据库错误 |
 | 503 | `DATASOURCE_UNAVAILABLE` / `CONNECTION_POOL_TIMEOUT` / `SERVICE_DRAINING` / `TARGET_RESULT_UNCERTAIN` | 不可用、容量、提交结果不确定 |
 | 504 | `TARGET_TIMEOUT` / `TARGET_LOCK_TIMEOUT` | 执行/锁等待超时 |
@@ -218,6 +219,7 @@ DELETE 的 `operation` 为 `DELETE`。写操作为 0 行受影响时仍为成功
 ## 5. 机器 token 与输入插件
 
 - 机器 token 绑定：`data_source_id`、`input_plugin_code`（默认 `json`）、`allowed_tables`、`allowed_operations`、启用状态、可选过期时间；可记录 `source_endpoint_template_id`。
+- `allowed_tables` 使用结构化身份 `{catalog, schema, table}`：省略或空白 catalog/schema 归一化为 `null`，授权匹配按三个字段精确相等（包括 null），不使用通配符；同名表不会因省略 schema 而扩大权限。
 - 服务在认证 token 后选择插件；客户端不能通过请求参数或请求头切换插件。
 - Content-Type 必须与所选插件声明匹配；JSON 首版只接受 `application/json`，不匹配返回 415。
 - endpoint 是可选的配置模板：创建 token 时从 endpoint 复制输入插件、数据源、允许表和允许操作；token 可独立编辑；运行期只以 token 为准；修改 endpoint 不会自动改变已发 token。
@@ -225,17 +227,17 @@ DELETE 的 `operation` 为 `DELETE`。写操作为 0 行受影响时仍为成功
 - token 必须在每个请求上检查启用、过期、撤销状态；请求中不能通过其他参数扩大 token 权限。
 - 旧 `/api/insert` 迁移到新 token 时默认只授予 `INSERT` 与 `json` 插件；旧明文 key 无法恢复，算法变化需重发。
 
-## 6. 管理端认证配置（基础实现；待第 3 步验收）
+## 6. 管理端认证配置（Step 3 已实现）
 
 - 管理端使用 Spring MVC 拦截器 + JWT access token；默认 access 30 分钟，refresh 7 天，可配置。
 - refresh token 只存哈希；放在 HttpOnly/Secure/SameSite=Strict cookie，路径 `/api/auth`；access token 由客户端放内存并用 `Authorization: Bearer` 发送。
 - refresh/logout 校验允许的 Origin 和 CSRF：CSRF cookie 名 `csrf_token`，请求头 `X-CSRF-Token`；开发环境 `app.security.cookie-secure=false` 才允许 HTTP。
-- 修改密码、重置密码、停用用户会递增 `token_version` 并撤销 refresh token；旧 access token 失效。
-- 空库默认管理员 `admin/admin`，首次登录 `mustChangePassword=true`；生产通过环境变量覆盖初始凭据，旧库升级不重置既有密码。
-- 注册默认关闭：`auth.registration.enabled=false`；开启后新用户角色为 `USER`，不能获得管理权限或机器 token。
-- token 配置项：`auth.access-ttl-minutes`（30）、`auth.refresh-ttl-days`（7）、`auth.login.max-failures`（5）、`auth.login.lock-minutes`（15）；后两项为后续登录限流预留，首版契约保留。
-
-> **前置提交 213094f 的认证不能视为验收通过。** refresh 消费与轮换新 token 目前不在同一事务边界，插入失败或并发重放可能导致会话丢失、family 撤销与新 token 插入竞态；该问题登记到第 3 步修复和测试。另有登录失败锁定、机器 token 管理、刷新并发失败/回滚测试等未完成项。撤销 family 的持久化不能因为后续抛异常而被一起回滚。
+- 修改密码、重置密码、停用用户会递增 `token_version` 并撤销 refresh token；旧 access token 失效。角色/启停变更同样撤销 refresh token。
+- 空库默认管理员 `admin/admin`，首次登录 `mustChangePassword=true`；生产通过环境变量覆盖初始凭据，旧库升级不重置既有密码。改密前只允许 me、改密、退出、refresh 和注册开关/公开配置等认证辅助端点；管理 API 返回 403 `PASSWORD_CHANGE_REQUIRED`。
+- 注册默认关闭：`auth.registration.enabled=false`；开启后新用户角色固定为 `USER`，注册请求仅接受 username/password，角色注入被拒绝；关闭注册不影响已有用户登录。
+- 登录失败限制：`auth.login.max-failures`（默认 5）达到后按 `auth.login.lock-minutes`（默认 15）锁定；用户名和客户端 IP 分别计数且均为有界内存缓存，成功登录清除相应计数；锁定返回 429 `LOGIN_LOCKED` 并带 `Retry-After`。
+- refresh 轮换使用数据库事务，按用户行锁 + refresh 行锁串行化。消费旧 token 与创建新 token 同一事务：插入失败时旧 token 消费回滚；同一 token 并发刷新最多一次成功；重放已消费 token 会持久化撤销 family；密码修改、账号停用与刷新并发时不会重新发出旧会话。撤销 family 不随异常回滚。
+- token 配置项：`auth.access-ttl-minutes`（30）、`auth.refresh-ttl-days`（7）、`auth.login.max-failures`（5）、`auth.login.lock-minutes`（15）。
 
 ## 7. 事务策略
 

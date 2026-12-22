@@ -1,5 +1,6 @@
 package com.harrystation.ingest.auth;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.harrystation.ingest.common.ApiException;
 import com.harrystation.ingest.common.TokenUtil;
 import com.harrystation.ingest.config.ConfigKeys;
@@ -18,18 +19,14 @@ import org.springframework.web.bind.annotation.RequestAttribute;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+import tools.jackson.databind.JsonNode;
 
 @RestController
 @RequestMapping("/api/auth")
 public class AuthController {
 
+    @JsonIgnoreProperties(ignoreUnknown = false)
     public record LoginRequest(
-        @NotBlank(message = "用户名不能为空") String username,
-        @NotBlank(message = "密码不能为空") String password
-    ) {
-    }
-
-    public record RegisterRequest(
         @NotBlank(message = "用户名不能为空") String username,
         @NotBlank(message = "密码不能为空") String password
     ) {
@@ -74,7 +71,10 @@ public class AuthController {
         HttpServletResponse response
     ) {
         requireAllowedOrigin(httpRequest);
-        AuthService.LoginResult result = authService.login(request.username(), request.password());
+        AuthService.LoginResult result = authService.login(
+            request.username(),
+            request.password(),
+            httpRequest.getRemoteAddr());
         String csrfToken = TokenUtil.csrfToken();
         Duration maxAge = Duration.ofSeconds(result.refreshTtlSeconds());
         authCookies.setRefreshCookie(response, result.refreshToken(), maxAge);
@@ -128,11 +128,35 @@ public class AuthController {
 
     @PostMapping("/register")
     public UserResponse register(
-        @Valid @RequestBody RegisterRequest request,
+        @RequestBody JsonNode body,
         HttpServletRequest httpRequest
     ) {
         requireAllowedOrigin(httpRequest);
-        return UserResponse.from(authService.register(request.username(), request.password()));
+        if (body == null || !body.isObject()) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "请求体格式不正确");
+        }
+        for (Map.Entry<String, JsonNode> field : body.properties()) {
+            if (!"username".equals(field.getKey()) && !"password".equals(field.getKey())) {
+                throw new ApiException(
+                    HttpStatus.BAD_REQUEST,
+                    "VALIDATION_ERROR",
+                    "注册请求只能包含 username 和 password");
+            }
+        }
+        return UserResponse.from(authService.register(
+            registerText(body, "username"),
+            registerText(body, "password")));
+    }
+
+    private static String registerText(JsonNode body, String field) {
+        JsonNode value = body.get(field);
+        if (value == null || value.isNull()) {
+            return null;
+        }
+        if (!value.isTextual()) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "字段类型不正确");
+        }
+        return value.asText();
     }
 
     @GetMapping("/public-config")

@@ -1,19 +1,29 @@
 import { createRouter, createWebHashHistory } from 'vue-router'
 import { api } from './api'
 import LoginView from './views/LoginView.vue'
+import RegisterView from './views/RegisterView.vue'
+import ChangePasswordView from './views/ChangePasswordView.vue'
+import NoAccessView from './views/NoAccessView.vue'
 import AdminLayout from './layout/AdminLayout.vue'
 import DataSourcesView from './views/DataSourcesView.vue'
+import DriversView from './views/DriversView.vue'
+import TokensView from './views/TokensView.vue'
 import ApiKeysView from './views/ApiKeysView.vue'
 import LogsView from './views/LogsView.vue'
 
 const routes = [
   { path: '/login', component: LoginView, meta: { public: true } },
+  { path: '/register', component: RegisterView, meta: { public: true } },
+  { path: '/change-password', component: ChangePasswordView },
+  { path: '/no-access', component: NoAccessView },
   {
     path: '/',
     component: AdminLayout,
     redirect: '/datasources',
     children: [
       { path: 'datasources', component: DataSourcesView },
+      { path: 'drivers', component: DriversView },
+      { path: 'tokens', component: TokensView },
       { path: 'api-keys', component: ApiKeysView },
       { path: 'logs', component: LogsView },
     ],
@@ -30,12 +40,22 @@ router.beforeEach(async (to) => {
   if (to.meta.public) {
     return true
   }
+  let user
   try {
-    await api.me()
-    return true
+    user = await api.me()
   } catch {
     return '/login'
   }
+  if (user.mustChangePassword) {
+    return to.path === '/change-password' ? true : '/change-password'
+  }
+  if (to.path === '/change-password' || to.path === '/no-access') {
+    return true
+  }
+  if (user.role !== 'ADMIN') {
+    return '/no-access'
+  }
+  return true
 })
 
 export default router

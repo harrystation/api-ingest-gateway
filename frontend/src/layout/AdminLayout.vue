@@ -11,7 +11,9 @@
         active-text-color="#409eff"
       >
         <el-menu-item index="/datasources">数据源</el-menu-item>
-        <el-menu-item index="/api-keys">API Key</el-menu-item>
+        <el-menu-item index="/drivers">驱动管理</el-menu-item>
+        <el-menu-item index="/tokens">访问 Token</el-menu-item>
+        <el-menu-item index="/api-keys">旧 API Key</el-menu-item>
         <el-menu-item index="/logs">调用日志</el-menu-item>
       </el-menu>
     </el-aside>
@@ -20,6 +22,8 @@
         <span class="title">数据写入管理</span>
         <div class="user-box">
           <span class="username">{{ username }}</span>
+          <el-tag size="small" type="info">{{ role }}</el-tag>
+          <el-button link type="primary" @click="changePassword">修改密码</el-button>
           <el-button link type="primary" @click="logout">退出登录</el-button>
         </div>
       </el-header>
@@ -33,26 +37,36 @@
 <script setup>
 import { onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { api } from '../api'
+import { api, getCurrentUser } from '../api'
 
 const route = useRoute()
 const router = useRouter()
-const username = ref('')
+const current = getCurrentUser()
+const username = ref(current?.username || '')
+const role = ref(current?.role || '')
 
 onMounted(async () => {
+  if (username.value) {
+    return
+  }
   try {
     const data = await api.me()
     username.value = data.username
+    role.value = data.role
   } catch {
     // The route guard handles expired sessions.
   }
 })
 
+function changePassword() {
+  router.push('/change-password')
+}
+
 async function logout() {
   try {
     await api.logout()
   } catch {
-    // Ignore logout errors; the session may already be gone.
+    // Ignore logout errors; api.logout clears the local session in finally.
   }
   await router.push('/login')
 }
@@ -97,7 +111,7 @@ async function logout() {
 .user-box {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
 }
 
 .username {

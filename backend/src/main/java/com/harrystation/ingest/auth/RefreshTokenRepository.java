@@ -57,6 +57,12 @@ public class RefreshTokenRepository {
             .findFirst();
     }
 
+    public Optional<RefreshTokenRecord> findByTokenHashForUpdate(String tokenHash) {
+        return jdbcTemplate.query(SELECT_COLUMNS + " WHERE token_hash = ? FOR UPDATE", ROW_MAPPER, tokenHash)
+            .stream()
+            .findFirst();
+    }
+
     public boolean consume(long id) {
         return jdbcTemplate.update(
             "UPDATE user_refresh_token SET consumed_at = CURRENT_TIMESTAMP "
@@ -76,6 +82,14 @@ public class RefreshTokenRepository {
             "UPDATE user_refresh_token SET revoked_at = CURRENT_TIMESTAMP "
                 + "WHERE family_id = ? AND revoked_at IS NULL",
             familyId);
+    }
+
+    public boolean familyHasRevokedToken(String familyId) {
+        Integer count = jdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM user_refresh_token WHERE family_id = ? AND revoked_at IS NOT NULL",
+            Integer.class,
+            familyId);
+        return count != null && count > 0;
     }
 
     public void revokeAllForUser(long userId) {

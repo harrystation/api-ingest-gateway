@@ -6,6 +6,7 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @Service
 public class UserService {
@@ -13,15 +14,21 @@ public class UserService {
     private final UserRepository userRepository;
     private final PasswordEncoder passwordEncoder;
     private final AuthService authService;
+    private final RefreshTokenRepository refreshTokenRepository;
+    private final TransactionTemplate transactionTemplate;
 
     public UserService(
         UserRepository userRepository,
         PasswordEncoder passwordEncoder,
-        AuthService authService
+        AuthService authService,
+        RefreshTokenRepository refreshTokenRepository,
+        TransactionTemplate transactionTemplate
     ) {
         this.userRepository = userRepository;
         this.passwordEncoder = passwordEncoder;
         this.authService = authService;
+        this.refreshTokenRepository = refreshTokenRepository;
+        this.transactionTemplate = transactionTemplate;
     }
 
     public List<UserRecord> list() {
@@ -55,25 +62,36 @@ public class UserService {
     }
 
     public UserRecord update(long id, String rawRole, Boolean rawEnabled, long actorId) {
-        UserRecord existing = get(id);
-        String role = rawRole == null ? existing.role() : normalizeRole(rawRole);
-        boolean enabled = rawEnabled == null ? existing.enabled() : rawEnabled;
+        return transactionTemplate.execute(status -> {
+            UserRecord existing = userRepository.findByIdForUpdate(id)
+                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "NOT_FOUND", "用户不存在"));
+            String role = rawRole == null ? existing.role() : normalizeRole(rawRole);
+            boolean enabled = rawEnabled == null ? existing.enabled() : rawEnabled;
 
-        if (id == actorId && !enabled) {
-            throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "不能停用当前登录账号");
-        }
-        boolean removingAdmin = existing.isAdmin() && (!"ADMIN".equalsIgnoreCase(role) || !enabled);
-        if (removingAdmin && existing.enabled() && userRepository.countEnabledAdmins() <= 1) {
-            throw new ApiException(HttpStatus.CONFLICT, "LAST_ADMIN", "至少需要保留一个启用的管理员");
-        }
+            if (id == actorId && !enabled) {
+                throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "不能停用当前登录账号");
+            }
+            boolean removingAdmin = existing.isAdmin() && (!"ADMIN".equalsIgnoreCase(role) || !enabled);
+            if (removingAdmin && existing.enabled() && userRepository.countEnabledAdmins() <= 1) {
+                throw new ApiException(HttpStatus.CONFLICT, "LAST_ADMIN", "至少需要保留一个启用的管理员");
+            }
 
-        if (!existing.role().equalsIgnoreCase(role)) {
-            userRepository.updateRole(id, role);
-        }
-        if (existing.enabled() != enabled) {
-            userRepository.updateEnabled(id, enabled);
-        }
-        return get(id);
+            boolean changed = false;
+            if (!existing.role().equalsIgnoreCase(role)) {
+                userRepository.updateRole(id, role);
+                changed = true;
+            }
+            if (existing.enabled() != enabled) {
+                userRepository.updateEnabled(id, enabled);
+                changed = true;
+            }
+            if (changed) {
+                // Role/state changes invalidate access tokens via token_version and
+                // must not leave a refresh path for an old session.
+                refreshTokenRepository.revokeAllForUser(id);
+            }
+            return get(id);
+        });
     }
 
     public void resetPassword(long id, String newPassword) {
