@@ -140,4 +140,22 @@ class LegacyInsertBaselineTests {
             .andExpect(jsonPath("$.message").value("缺少 API Key"))
             .andExpect(jsonPath("$.traceId").doesNotExist());
     }
+
+    @Test
+    void legacyUnsupportedMediaTypeKeeps415AndNumericCode() throws Exception {
+        String body = """
+            {
+              "requestId": "legacy-baseline-3",
+              "table": "LEGACY_BASELINE",
+              "insert_data": [{"name": "wrong-media-type"}]
+            }
+            """;
+
+        mockMvc.perform(post("/api/insert")
+                .contentType(MediaType.TEXT_PLAIN)
+                .content(body))
+            .andExpect(status().isUnsupportedMediaType())
+            .andExpect(jsonPath("$.code").value(415))
+            .andExpect(jsonPath("$.message").exists());
+    }
 }

@@ -4,15 +4,19 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.harrystation.ingest.common.ApiException;
 import com.harrystation.ingest.common.ErrorResponse;
 import com.harrystation.ingest.data.dto.DataOperation;
 import com.harrystation.ingest.data.dto.DataRequest;
 import com.harrystation.ingest.data.dto.WhereOperator;
+import com.harrystation.ingest.data.parse.DataRequestJsonParser;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.HttpStatus;
 import tools.jackson.databind.ObjectMapper;
 
 @SpringBootTest
@@ -21,8 +25,11 @@ class ApiContractDtoTests {
     @Autowired
     private ObjectMapper objectMapper;
 
+    @Autowired
+    private DataRequestJsonParser parser;
+
     @Test
-    void insertRequestFollowsFrozenContract() throws Exception {
+    void insertRequestFollowsFrozenContract() {
         String json = """
             {
               "requestId": "run-1",
@@ -33,7 +40,7 @@ class ApiContractDtoTests {
               ]
             }
             """;
-        DataRequest request = objectMapper.readValue(json, DataRequest.class);
+        DataRequest request = parser.parse(json);
         assertEquals(DataOperation.INSERT, request.operation());
         assertEquals("ai_score", request.table());
         assertEquals("run-1", request.requestId());
@@ -43,7 +50,7 @@ class ApiContractDtoTests {
     }
 
     @Test
-    void whereOperatorsUseFrozenJsonNames() throws Exception {
+    void whereOperatorsUseFrozenJsonNames() {
         String json = """
             {
               "operation": "SELECT",
@@ -56,11 +63,103 @@ class ApiContractDtoTests {
               "limit": 100
             }
             """;
-        DataRequest request = objectMapper.readValue(json, DataRequest.class);
+        DataRequest request = parser.parse(json);
         assertEquals(DataOperation.SELECT, request.operation());
         assertEquals(WhereOperator.IN, request.where().get(0).op());
         assertEquals(WhereOperator.IS_NOT_NULL, request.where().get(1).op());
         assertEquals(100, request.limit());
+    }
+
+    @Test
+    void parserRejectsUnknownTopLevelField() {
+        assertParserValidationError("""
+            {
+              "operation": "INSERT",
+              "table": "ai_score",
+              "rows": [{"user_id": 1001}],
+              "unknownField": true
+            }
+            """);
+    }
+
+    @Test
+    void parserRejectsUnknownWhereField() {
+        assertParserValidationError("""
+            {
+              "operation": "SELECT",
+              "table": "ai_score",
+              "columns": ["user_id"],
+              "where": [
+                {"column": "user_id", "op": "eq", "value": "1001", "unknownField": true}
+              ]
+            }
+            """);
+    }
+
+    @Test
+    void parserRejectsEnumCaseMismatch() {
+        assertParserValidationError("""
+            {
+              "operation": "insert",
+              "table": "ai_score",
+              "rows": [{"user_id": 1001}]
+            }
+            """);
+        assertParserValidationError("""
+            {
+              "operation": "SELECT",
+              "table": "ai_score",
+              "columns": ["user_id"],
+              "where": [{"column": "user_id", "op": "EQ", "value": "1001"}]
+            }
+            """);
+    }
+
+    @Test
+    void parserRejectsDuplicateJsonKey() {
+        assertParserValidationError("""
+            {
+              "operation": "INSERT",
+              "operation": "DELETE",
+              "table": "ai_score",
+              "rows": [{"user_id": 1001}]
+            }
+            """);
+    }
+
+    @Test
+    void parserRejectsFloatOrStringLimit() {
+        assertParserValidationError("""
+            {
+              "operation": "SELECT",
+              "table": "ai_score",
+              "columns": ["user_id"],
+              "limit": 100.0
+            }
+            """);
+        assertParserValidationError("""
+            {
+              "operation": "SELECT",
+              "table": "ai_score",
+              "columns": ["user_id"],
+              "limit": "100"
+            }
+            """);
+    }
+
+    @Test
+    void parserLeavesSemanticValidationToTheValidator() {
+        // The parser accepts a semantically incomplete UPDATE; the later validator
+        // must reject it with WHERE_REQUIRED. This test freezes that boundary.
+        DataRequest request = parser.parse("""
+            {
+              "operation": "UPDATE",
+              "table": "ai_score",
+              "values": {"score": "95"}
+            }
+            """);
+        assertEquals(DataOperation.UPDATE, request.operation());
+        assertNull(request.where());
     }
 
     @Test
@@ -78,5 +177,11 @@ class ApiContractDtoTests {
         assertFalse(json.contains("vendorCode"));
         assertFalse(json.contains("details"));
         assertTrue(json.contains("\"requestId\":\"request-1\""));
+    }
+
+    private void assertParserValidationError(String json) {
+        ApiException exception = assertThrows(ApiException.class, () -> parser.parse(json));
+        assertEquals(HttpStatus.BAD_REQUEST, exception.getStatus());
+        assertEquals("VALIDATION_ERROR", exception.getCode());
     }
 }

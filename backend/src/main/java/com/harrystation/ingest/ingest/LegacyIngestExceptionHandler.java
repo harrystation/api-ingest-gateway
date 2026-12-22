@@ -1,12 +1,14 @@
 package com.harrystation.ingest.ingest;
 
 import com.harrystation.ingest.common.ApiException;
+import jakarta.servlet.http.HttpServletResponse;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.DuplicateKeyException;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
@@ -28,7 +30,13 @@ public class LegacyIngestExceptionHandler {
     }
 
     @ExceptionHandler(ApiException.class)
-    public ResponseEntity<LegacyErrorResponse> handleApi(ApiException ex) {
+    public ResponseEntity<LegacyErrorResponse> handleApi(
+        ApiException ex,
+        HttpServletResponse response
+    ) {
+        if (ex.getRetryAfterSeconds() != null) {
+            response.setHeader(HttpHeaders.RETRY_AFTER, ex.getRetryAfterSeconds().toString());
+        }
         return ResponseEntity.status(ex.getStatus())
             .body(new LegacyErrorResponse(ex.getStatus().value(), ex.getMessage()));
     }
@@ -57,8 +65,33 @@ public class LegacyIngestExceptionHandler {
 
     @ExceptionHandler(Exception.class)
     public ResponseEntity<LegacyErrorResponse> handleOther(Exception ex) {
+        if (ex instanceof org.springframework.web.ErrorResponse errorResponse) {
+            int status = errorResponse.getStatusCode().value();
+            String message = status >= 500
+                ? "服务器内部错误"
+                : safeFrameworkMessage(errorResponse);
+            if (status >= 500) {
+                log.error("Legacy insert framework 5xx, status={}", status, ex);
+            } else {
+                log.warn("Legacy insert framework client error, status={}", status);
+            }
+            HttpHeaders headers = errorResponse.getHeaders();
+            ResponseEntity.BodyBuilder builder = ResponseEntity.status(status);
+            if (headers != null && !headers.isEmpty()) {
+                builder.headers(headers);
+            }
+            return builder.body(new LegacyErrorResponse(status, message));
+        }
         log.error("Legacy insert unhandled error", ex);
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
             .body(new LegacyErrorResponse(500, "服务器内部错误"));
+    }
+
+    private static String safeFrameworkMessage(org.springframework.web.ErrorResponse errorResponse) {
+        if (errorResponse.getBody() != null && errorResponse.getBody().getDetail() != null
+            && !errorResponse.getBody().getDetail().isBlank()) {
+            return errorResponse.getBody().getDetail();
+        }
+        return "请求处理失败";
     }
 }

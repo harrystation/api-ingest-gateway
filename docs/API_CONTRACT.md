@@ -40,9 +40,9 @@ DTO 代码目录：`backend/src/main/java/com/harrystation/ingest/data/dto/`
 | UPDATE | `values`、非空 `where` | `requestId`、`catalog`、`schema` | `rows`、`columns`、`limit` |
 | DELETE | 非空 `where` | `requestId`、`catalog`、`schema` | `rows`、`columns`、`values`、`limit` |
 
-- 不是该操作使用的字段必须为 `null`/不存在；出现即 400。
+- 不适用于该操作的字段允许省略或显式为 `null`；只要出现非 `null` 值即返回 400。
 - INSERT `rows` 默认最多 1000 行（`data.max-insert-rows`）；所有行首版必须使用**相同字段集合**；省略列使用数据库默认值，显式 `null` 与省略严格区分。
-- INSERT 中未知列、生成的不可写列、重复列（忽略大小写）返回 400；有必填且无默认值但缺失的列返回 400。
+- INSERT 中未知列、生成的不可写列、按驱动标识符规则解析后判定的重复列返回 400；大小写语义遵循实际数据库/驱动元数据，不能一律忽略大小写；有必填且无默认值但缺失的列返回 400。
 - UPDATE 的 `values` 不得包含真实主键列；未知列/生成列返回 400。
 - UPDATE/DELETE 的 `where` 不能为空；不要求完整主键；0 行受影响仍返回 200。
 - DELETE 首版是物理删除。
@@ -72,6 +72,30 @@ DTO 代码目录：`backend/src/main/java/com/harrystation/ingest/data/dto/`
 - 大整数、DECIMAL 结果序列化为 JSON 字符串，避免 JavaScript 精度丢失。
 - 二进制、LOB、复杂类型首版默认不开放；需要时返回 422 `TYPE_UNSUPPORTED`。
 - 值一律参数化绑定；标识符只能来自数据库元数据或经白名单校验的名称。
+
+### 2.4 严格解析与后续校验的边界
+
+Step 4 的 JSON 输入插件必须复用 `com.harrystation.ingest.data.parse.DataRequestJsonParser`，不能改用 Spring Boot 默认的宽松 `ObjectMapper`。
+
+**严格解析器（return 400 `VALIDATION_ERROR`）负责：**
+
+- 未知顶层字段、未知 `where` 字段；
+- 重复 JSON key（顶层及嵌套对象）；
+- 非法 `operation` / `where.op` 枚举字符串或大小写不匹配（如 `insert`、`EQ`）；
+- JSON 类型错误，包括把浮点数或字符串用在整数字段（如 `limit: 100.0`、`limit: "100"`）；
+- 尾随 token、非法 JSON/JSON 结构。
+
+**后续 validator（同样按对应错误码拒绝）负责：**
+
+- 缺少操作必需字段、必需字段为空数组/空对象；
+- 不适用于当前操作的非 `null` 字段（例如 INSERT 带 `where`）；
+- `where` 的 `value` / `values` 组合规则、类型不兼容、数量/参数上限；
+- INSERT 行字段集合相同、必填列、未知/生成/重复列；
+- SELECT 列白名单，UPDATE 主键/生成列限制，UPDATE/DELETE 非空 `where`；
+- token 允许表/操作、插件支持操作、目标表/列真实元数据和权限；
+- 事务策略、队列/并发、执行限额。
+
+因此，例如 UPDATE 缺少 `where` 时解析器会成功解析（`where=null`），validator 必须返回 400 `WHERE_REQUIRED`；解析器不会代做授权或语义校验。
 
 ## 3. 成功响应
 
@@ -199,7 +223,7 @@ DELETE 的 `operation` 为 `DELETE`。写操作为 0 行受影响时仍为成功
 - token 必须在每个请求上检查启用、过期、撤销状态；请求中不能通过其他参数扩大 token 权限。
 - 旧 `/api/insert` 迁移到新 token 时默认只授予 `INSERT` 与 `json` 插件；旧明文 key 无法恢复，算法变化需重发。
 
-## 6. 管理端认证配置（已实现并冻结）
+## 6. 管理端认证配置（基础实现；待第 3 步验收）
 
 - 管理端使用 Spring MVC 拦截器 + JWT access token；默认 access 30 分钟，refresh 7 天，可配置。
 - refresh token 只存哈希；放在 HttpOnly/Secure/SameSite=Strict cookie，路径 `/api/auth`；access token 由客户端放内存并用 `Authorization: Bearer` 发送。
@@ -208,6 +232,8 @@ DELETE 的 `operation` 为 `DELETE`。写操作为 0 行受影响时仍为成功
 - 空库默认管理员 `admin/admin`，首次登录 `mustChangePassword=true`；生产通过环境变量覆盖初始凭据，旧库升级不重置既有密码。
 - 注册默认关闭：`auth.registration.enabled=false`；开启后新用户角色为 `USER`，不能获得管理权限或机器 token。
 - token 配置项：`auth.access-ttl-minutes`（30）、`auth.refresh-ttl-days`（7）、`auth.login.max-failures`（5）、`auth.login.lock-minutes`（15）；后两项为后续登录限流预留，首版契约保留。
+
+> **前置提交 213094f 的认证不能视为验收通过。** refresh 消费与轮换新 token 目前不在同一事务边界，插入失败或并发重放可能导致会话丢失、family 撤销与新 token 插入竞态；该问题登记到第 3 步修复和测试。另有登录失败锁定、机器 token 管理、刷新并发失败/回滚测试等未完成项。撤销 family 的持久化不能因为后续抛异常而被一起回滚。
 
 ## 7. 事务策略
 
@@ -248,8 +274,9 @@ DELETE 的 `operation` 为 `DELETE`。写操作为 0 行受影响时仍为成功
 ```
 
 - 错误响应保持旧数值 code 结构：`{"code":401,"message":"..."}`；由 legacy 异常处理器负责，不走新接口的字符串错误格式。
+- Legacy 错误处理保留 HTTP 状态码；`ApiException.retryAfterSeconds` 存在时透传 `Retry-After` 响应头；框架客户端错误（例如不支持的 Content-Type 返回 415）不得被兜底成 500，响应仍使用旧数值 code。
 - 旧接口继续使用旧 `api_key` 与旧 INSERT 写入器，保证迁移期间既有客户端可用；Step 4 接入 `/api/v1/data` 后，旧接口进入同一并发准入、授权和元数据路径。
-- Step 1 基线测试见 `backend/src/test/java/com/harrystation/ingest/LegacyInsertBaselineTests.java`。
+- Step 1 基线测试见 `backend/src/test/java/com/harrystation/ingest/LegacyInsertBaselineTests.java`；其中包括错误数值 code、415 媒体类型保留和 Retry-After 透传测试。
 
 ## 10. 冻结配置键
 
