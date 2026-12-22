@@ -358,7 +358,7 @@ public class DataExecutionPool {
         logQueuedCancellations(cancelledQueued, "shutdown");
         completeWithError(cancelledQueued, serviceDraining("服务停机，排队请求未执行"));
 
-        long deadline = System.nanoTime() + settings.shutdownDrainMillis();
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(settings.shutdownDrainMillis());
         List<DataRequestTask> runningAtTimeout = new ArrayList<>();
         lock.lock();
         try {
@@ -510,6 +510,19 @@ public class DataExecutionPool {
                 queuedBytes -= task.body().length;
                 metrics.queueDequeued(task.body().length);
                 cancelTimeoutFuture(task);
+                // Timer callbacks can be delayed: the dispatcher must enforce
+                // the captured deadline too, before granting execution rights.
+                if (System.nanoTime() >= task.queueDeadlineNanos) {
+                    task.state = DataRequestTask.State.CANCELLED;
+                    task.guard().cancelBeforeStart();
+                    task.bodyReservation().release();
+                    metrics.queueTimedOut();
+                    task.dispatchFailure = queueTimeout();
+                    submissionFailures.add(task);
+                    addReady(source);
+                    startedAny = true; // Keep scanning remaining eligible tasks.
+                    continue;
+                }
                 if (!startTaskLocked(task, source)) {
                     submissionFailures.add(task);
                 } else {
@@ -700,7 +713,7 @@ public class DataExecutionPool {
                 "Data task could not be submitted to worker, traceId={}, sourceId={}",
                 task.traceId(),
                 task.dataSourceId());
-            task.completion().error(serviceUnavailable());
+            task.completion().error(task.dispatchFailure == null ? serviceUnavailable() : task.dispatchFailure);
         }
     }
 

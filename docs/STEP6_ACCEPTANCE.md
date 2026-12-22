@@ -5,6 +5,7 @@
 - 前序 Step 5 P1 修复 commit：`5d59c5e fix(step5): bound SELECT text and response serialization`
 - Step 6 实现 commit：`f1a9977 feat(step6): unify data scheduling and lifecycle control`
 - Step 6 连接池获取超时指标断言 commit：`ecf5de5 test(step6): assert connection acquire timeout counter`
+- Step 6 review 修复见 [STEP6_REVIEW_FIXES.md](STEP6_REVIEW_FIXES.md)；后续 review 修复 commit 单独收录。
 - 本交付记录随后续 docs commit 收录；未改写历史，未推送、未部署。
 
 范围：在既有 `/api/v1/data`、`/api/insert`、认证、物理表授权、事务和异步取消实现上，补齐统一的接收准入、全局/单源公平调度、排队超时与内存预算、执行预算和取消、运行时配置发布、指标/日志、优雅停机及真实 MySQL 锁等待/取消/死锁验证。没有增加元数据缓存、应用级资源权限、JVM 表锁、自动重试或第 7 步后管页面。
@@ -97,8 +98,10 @@ cd backend
 结果：
 
 ```text
-Tests run: 166, Failures: 0, Errors: 0, Skipped: 0
+Tests run: 168, Failures: 0, Errors: 0, Skipped: 0
 ```
+
+其中 2 项为 Step 6 review 修复回归（停机排空毫秒/纳秒换算、计时回调延迟时启动前再次检查排队期限）；实现时首轮为 166 项。
 
 新增/扩展覆盖包括：
 
@@ -133,6 +136,7 @@ MySqlConcurrencyIT:      Tests run: 1, Failures: 0, Errors: 0, Skipped: 0
 - 同一真实 MySQL 实例通过 `DataWriteTransaction` 两连接反向更新制造 InnoDB 死锁，验证一侧得到 `TARGET_DEADLOCK`、另一侧提交；该用例验证的是网关事务层而非完整 HTTP 数据面，已如实区分。
 - MySQL 锁等待取消场景验证了当前 MySQL Connector/J（26.10.0）下 Statement.cancel/超时能让等待中的 UPDATE 结束；未把这一结果外推到所有 JDBC 驱动。
 - 临时 schema 前缀：Step 4 `gateway_tx_review_*`、Step 5 `gateway_crud_review_*`、Step 6 `gateway_concurrency_review_*`；脚本执行后删除。
+- Step 6 review 修复本轮未独立重跑 MySQL IT；上表为实施期间的真实 MySQL 记录，review 修复说明见 [STEP6_REVIEW_FIXES.md](STEP6_REVIEW_FIXES.md)。
 
 ### 打包与静态检查
 

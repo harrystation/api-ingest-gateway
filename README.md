@@ -2,9 +2,9 @@
 
 Receives JSON data from an AI platform HTTP node and writes it to configured JDBC data sources.
 
-> 正在按 V1.1 蓝图分步重构。第 1-5 步已完成 review 修复；第 6 步已实现统一接收/排队/执行调度、排队超时、内存预算、执行预算与取消、运行时配置快照和优雅停机，等待 review；第 7 步完整后管页面尚未开始。
+> 正在按 V1.1 蓝图分步重构。第 1-6 步已完成 review 及 review 修复；第 7 步完整后管页面尚未开始。
 
-实施基线（V1.1，含 token 绑定输入插件、工作线程解析、两层并发和非事务写入策略）见 [docs/ARCHITECTURE_BLUEPRINT.md](docs/ARCHITECTURE_BLUEPRINT.md)；8 步实施节奏见 [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md)；第 1 步冻结接口见 [docs/API_CONTRACT.md](docs/API_CONTRACT.md)；管理员认证与 Token 接口见 [docs/openapi.yaml](docs/openapi.yaml)；第 2 步驱动/数据源管理接口见 [docs/DRIVER_DATASOURCE_API.md](docs/DRIVER_DATASOURCE_API.md)；真实 MySQL 迁移验证记录见 [docs/MYSQL_MIGRATION_VERIFICATION.md](docs/MYSQL_MIGRATION_VERIFICATION.md)，可重复执行脚本为 [scripts/verify-mysql-migration.ps1](scripts/verify-mysql-migration.ps1)；第 4 步交付记录见 [docs/STEP4_ACCEPTANCE.md](docs/STEP4_ACCEPTANCE.md)，review 修复见 [docs/STEP4_REVIEW_FIXES.md](docs/STEP4_REVIEW_FIXES.md)，第 5 步交付记录见 [docs/STEP5_ACCEPTANCE.md](docs/STEP5_ACCEPTANCE.md)，第 6 步交付记录见 [docs/STEP6_ACCEPTANCE.md](docs/STEP6_ACCEPTANCE.md)。
+实施基线（V1.1，含 token 绑定输入插件、工作线程解析、两层并发和非事务写入策略）见 [docs/ARCHITECTURE_BLUEPRINT.md](docs/ARCHITECTURE_BLUEPRINT.md)；8 步实施节奏见 [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md)；第 1 步冻结接口见 [docs/API_CONTRACT.md](docs/API_CONTRACT.md)；管理员认证与 Token 接口见 [docs/openapi.yaml](docs/openapi.yaml)；第 2 步驱动/数据源管理接口见 [docs/DRIVER_DATASOURCE_API.md](docs/DRIVER_DATASOURCE_API.md)；真实 MySQL 迁移验证记录见 [docs/MYSQL_MIGRATION_VERIFICATION.md](docs/MYSQL_MIGRATION_VERIFICATION.md)，可重复执行脚本为 [scripts/verify-mysql-migration.ps1](scripts/verify-mysql-migration.ps1)；第 4 步交付记录见 [docs/STEP4_ACCEPTANCE.md](docs/STEP4_ACCEPTANCE.md)，review 修复见 [docs/STEP4_REVIEW_FIXES.md](docs/STEP4_REVIEW_FIXES.md)，第 5 步交付记录见 [docs/STEP5_ACCEPTANCE.md](docs/STEP5_ACCEPTANCE.md)，第 6 步交付记录见 [docs/STEP6_ACCEPTANCE.md](docs/STEP6_ACCEPTANCE.md)，第 6 步 review 修复见 [docs/STEP6_REVIEW_FIXES.md](docs/STEP6_REVIEW_FIXES.md)。
 
 AI 平台前置节点负责字段映射、取值和格式化；本服务不做字段映射，只负责校验、转换和参数化 SQL。
 

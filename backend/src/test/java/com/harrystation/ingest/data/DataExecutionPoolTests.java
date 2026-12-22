@@ -33,6 +33,41 @@ import org.springframework.web.context.request.async.DeferredResult;
 class DataExecutionPoolTests {
 
     @Test
+    void drainUsesMillisecondsRatherThanTreatingThemAsNanoseconds() throws Exception {
+        Fixture f=fixture(1,1,30,5,1,1<<20,1<<20,2000,List.of(source(1,1,5,true)));
+        var started=new CountDownLatch(1);var release=new CountDownLatch(1);
+        TaskHandle running=task(f,1,1,() -> {started.countDown();await(release);});
+        var executor=Executors.newSingleThreadExecutor();
+        try {
+            f.pool().submit(running.task());assertTrue(started.await(5,TimeUnit.SECONDS));
+            var stop=executor.submit(f.pool()::shutdownDataPlane);
+            assertThrows(java.util.concurrent.TimeoutException.class,()->stop.get(200,TimeUnit.MILLISECONDS));
+            assertEquals(null,running.error().get(),"drain budget must not expire after microseconds");
+            release.countDown();stop.get(5,TimeUnit.SECONDS);awaitIdle(f.pool());
+            assertEquals(null,running.error().get());
+        } finally {release.countDown();executor.shutdownNow();f.pool().shutdown();}
+    }
+
+    @Test
+    void dispatcherRejectsExpiredTaskEvenBeforeTimerCallbackRuns() throws Exception {
+        Fixture f=fixture(1,2,30,5,1,1<<20,1<<20,2000,List.of(source(1,1,5,true)));
+        var started=new CountDownLatch(1);var release=new CountDownLatch(1);
+        var ran=new AtomicBoolean();
+        TaskHandle first=task(f,1,1,()->{started.countDown();await(release);});
+        TaskHandle expired=task(f,1,1,()->ran.set(true));
+        try {
+            f.pool().submit(first.task());assertTrue(started.await(5,TimeUnit.SECONDS));
+            f.pool().submit(expired.task());
+            // Its scheduled callback remains 30s away. Simulate a deadline
+            // elapsed while the timer was unavailable, then free a worker.
+            expired.task().queueDeadlineNanos=System.nanoTime()-1;
+            release.countDown();awaitError(expired,"DATA_QUEUE_TIMEOUT",5000);awaitIdle(f.pool());
+            assertFalse(ran.get());assertEquals(0,f.pool().queuedTaskCount());
+            assertEquals(0,f.budget().retainedBytes());
+        } finally {release.countDown();f.pool().shutdown();}
+    }
+
+    @Test
     void globalPermitAndQueueCapacityRejectBeyondConfiguredBound() throws Exception {
         Fixture fixture = fixture(1, 1, 30, 5, 2, 1 << 20, 1 << 20, 30_000, List.of(source(1, 2, 5, true)));
         CountDownLatch firstStarted = new CountDownLatch(1);

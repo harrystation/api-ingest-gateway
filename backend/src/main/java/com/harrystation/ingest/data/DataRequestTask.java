@@ -25,6 +25,7 @@ public final class DataRequestTask {
     private final QueuedRequestGuard guard;
     private final AtomicReference<DataExecutionControl> executionControl = new AtomicReference<>();
 
+    volatile com.harrystation.ingest.common.ApiException dispatchFailure;
     volatile State state = State.QUEUED;
     volatile long enqueuedNanos;
     volatile long queueDeadlineNanos;
