@@ -2,9 +2,9 @@
 
 Receives JSON data from an AI platform HTTP node and writes it to configured JDBC data sources.
 
-> 正在按 V1.1 蓝图分步重构。第 1-6 步已完成 review 及 review 修复；第 7 步完整后管页面尚未开始。
+> 正在按 V1.1 蓝图分步重构。第 1-6 步已完成 review 及 review 修复；第 7 步后台与运行管理已实现，等待 review；第 8 步尚未开始。
 
-实施基线（V1.1，含 token 绑定输入插件、工作线程解析、两层并发和非事务写入策略）见 [docs/ARCHITECTURE_BLUEPRINT.md](docs/ARCHITECTURE_BLUEPRINT.md)；8 步实施节奏见 [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md)；第 1 步冻结接口见 [docs/API_CONTRACT.md](docs/API_CONTRACT.md)；管理员认证与 Token 接口见 [docs/openapi.yaml](docs/openapi.yaml)；第 2 步驱动/数据源管理接口见 [docs/DRIVER_DATASOURCE_API.md](docs/DRIVER_DATASOURCE_API.md)；真实 MySQL 迁移验证记录见 [docs/MYSQL_MIGRATION_VERIFICATION.md](docs/MYSQL_MIGRATION_VERIFICATION.md)，可重复执行脚本为 [scripts/verify-mysql-migration.ps1](scripts/verify-mysql-migration.ps1)；第 4 步交付记录见 [docs/STEP4_ACCEPTANCE.md](docs/STEP4_ACCEPTANCE.md)，review 修复见 [docs/STEP4_REVIEW_FIXES.md](docs/STEP4_REVIEW_FIXES.md)，第 5 步交付记录见 [docs/STEP5_ACCEPTANCE.md](docs/STEP5_ACCEPTANCE.md)，第 6 步交付记录见 [docs/STEP6_ACCEPTANCE.md](docs/STEP6_ACCEPTANCE.md)，第 6 步 review 修复见 [docs/STEP6_REVIEW_FIXES.md](docs/STEP6_REVIEW_FIXES.md)。
+实施基线（V1.1，含 token 绑定输入插件、工作线程解析、两层并发和非事务写入策略）见 [docs/ARCHITECTURE_BLUEPRINT.md](docs/ARCHITECTURE_BLUEPRINT.md)；8 步实施节奏见 [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md)；第 1 步冻结接口见 [docs/API_CONTRACT.md](docs/API_CONTRACT.md)；管理员认证与 Token 接口见 [docs/openapi.yaml](docs/openapi.yaml)；第 2 步驱动/数据源管理接口见 [docs/DRIVER_DATASOURCE_API.md](docs/DRIVER_DATASOURCE_API.md)；真实 MySQL 迁移验证记录见 [docs/MYSQL_MIGRATION_VERIFICATION.md](docs/MYSQL_MIGRATION_VERIFICATION.md)，可重复执行脚本为 [scripts/verify-mysql-migration.ps1](scripts/verify-mysql-migration.ps1)；第 4 步交付记录见 [docs/STEP4_ACCEPTANCE.md](docs/STEP4_ACCEPTANCE.md)，review 修复见 [docs/STEP4_REVIEW_FIXES.md](docs/STEP4_REVIEW_FIXES.md)，第 5 步交付记录见 [docs/STEP5_ACCEPTANCE.md](docs/STEP5_ACCEPTANCE.md)，第 6 步交付记录见 [docs/STEP6_ACCEPTANCE.md](docs/STEP6_ACCEPTANCE.md)，第 6 步 review 修复见 [docs/STEP6_REVIEW_FIXES.md](docs/STEP6_REVIEW_FIXES.md)，第 7 步交付记录见 [docs/STEP7_ACCEPTANCE.md](docs/STEP7_ACCEPTANCE.md)。
 
 AI 平台前置节点负责字段映射、取值和格式化；本服务不做字段映射，只负责校验、转换和参数化 SQL。
 
@@ -16,9 +16,10 @@ AI 平台前置节点负责字段映射、取值和格式化；本服务不做�
 - 机器 Token 管理：数据源/输入插件/允许表/允许操作绑定，创建/编辑/撤销/轮换
 - 机器 Token 数据 API：`POST /api/v1/data` 的 JSON + INSERT/SELECT/UPDATE/DELETE；统一有界接收/排队/公平执行调度、执行预算与取消、`DeferredResult`；真实物理表授权；事务策略与 `data_call_log`
 - 旧 API Key 管理和 `POST /api/insert` 兼容（共享接收/排队/调度、授权、元数据解析、执行预算、取消和事务策略）
-- 数据面配置快照、状态/指标内部服务；优雅停机和有界排队；真实 MySQL 锁等待/取消/死锁验证
-- 调用日志
-- Vue 3 管理端：登录、注册、首次改密、数据源、驱动、访问 Token、旧 API Key、调用日志
+- 数据面配置快照、运行状态/指标接口；优雅停机和有界排队；真实 MySQL 锁等待/取消/死锁验证
+- 设置中心：版本化原子更新、硬上限/交叉校验、重启前/重启后语义校验、敏感键排除、操作审计
+- 机器 Token 数据调用日志、旧 INSERT 调用日志、管理审计日志、分批保留清理与清理记录
+- Vue 3 管理端：登录、注册、首次改密、数据源、驱动、访问 Token、旧 API Key、调用日志、用户、设置、运行状态、审计、清理记录
 
 ## 写入接口
 
@@ -46,7 +47,7 @@ Content-Type: application/json
 - INSERT 同请求各行字段集合必须一致；未知列、生成列/自增列、缺失必填列和类型不匹配会被拒绝；`UPDATE` 主键/生成列和未知列会被拒绝；条件与更新值全部参数化绑定。
 - `SELECT` 结果显式转换类型：BIGINT、DECIMAL/NUMERIC 返回字符串；二进制、LOB 和复杂类型返回 422；文本列按字符流有界读取，行与最终响应按 JSON 字节有界计数，超过 `data.select.max-response-bytes` 返回 422 `RESPONSE_TOO_LARGE`，不输出半截 JSON。应用预算不保证 JDBC 驱动内部预取/缓冲内存。
 - 统一调度沿用全局并发 10、单源并发 5、等待队列 100；接收并发/内存、排队超时/内存、执行预算 15 秒、HTTP 异步超时 50 秒和停机排空 30 秒均按配置/启动快照生效。队列满、排队/接收内存不足、接收并发满、排队超时分别返回 429 `DATA_QUEUE_FULL`、`DATA_QUEUE_MEMORY_LIMIT`、`DATA_INTAKE_MEMORY_LIMIT`、`DATA_INTAKE_BUSY`、`DATA_QUEUE_TIMEOUT`，均带 `Retry-After`；单请求体超限返回 413。
-- 数据面执行预算到期或 HTTP 超时/断开时尽力取消 Statement 并等待 worker 真正结束；执行许可不会因 HTTP 完成提前归还。排队/接收/执行拒绝、取消和超时记录 traceId 与原因。`DataRuntimeService` 提供持久化校验、restart-required 标记及配置/指标/连接池内部快照；本步未新增公开 ADMIN 配置页面或接口。
+- 数据面执行预算到期或 HTTP 超时/断开时尽力取消 Statement 并等待 worker 真正结束；执行许可不会因 HTTP 完成提前归还。排队/接收/执行拒绝、取消和超时记录 traceId 与原因。`DataRuntimeService` 提供持久化校验、restart-required 标记及配置/指标/连接池内部快照；Step 7 通过 `/api/admin/settings` 和 `/api/admin/data-runtime` 向管理员开放。
 - 同表并发不增加 JVM 表锁；本地并发是每实例限制。启动 `server.shutdown=graceful`，数据面先于 Web 服务器停机；容器终止宽限期须大于实际排空预算 + 2 秒清理余量（默认 30 秒排空建议至少 60 秒）。详细边界见 [docs/STEP6_ACCEPTANCE.md](docs/STEP6_ACCEPTANCE.md)。
 
 ### 旧兼容：`POST /api/insert`
@@ -120,6 +121,11 @@ Content-Type: application/json
 | `/api/admin/datasources/**` | 数据源 CRUD、连接测试、表列元数据 |
 | `/api/admin/api-keys/**` | 旧 API Key 兼容接口 |
 | `/api/admin/logs` | 旧 INSERT 调用日志 |
+| `/api/admin/data-call-logs` | 机器 Token 数据调用日志查询 |
+| `/api/admin/settings` | 设置中心读取/版本化原子更新 |
+| `/api/admin/data-runtime` | 数据面配置、指标和连接池快照 |
+| `/api/admin/audit-logs` | 管理操作审计查询 |
+| `/api/admin/cleanup-runs` | 清理历史查询与立即清理 |
 
 ## 技术栈
 
@@ -167,7 +173,8 @@ pnpm build
 - `spring.lifecycle.timeout-per-shutdown-phase` 默认 `${APP_SHUTDOWN_TIMEOUT:305s}`，足以覆盖 `data.shutdown-drain-seconds` 最大值 300 秒加 2 秒清理余量。`APP_SHUTDOWN_TIMEOUT` 是 Spring 生命周期等待上限，不是容器宽限期。
 - 容器终止宽限期（Docker stop timeout / Kubernetes `terminationGracePeriodSeconds`）必须大于实际排空预算 + 2 秒清理余量，并留出响应/清理余量。默认 30 秒排空建议至少 60 秒；若把排空调到更高值，必须同步提高容器宽限期和 `APP_SHUTDOWN_TIMEOUT`。
 - `server.tomcat.threads.max` 默认 100，可通过 `SERVER_TOMCAT_MAX_THREADS` 覆盖，重启生效。数据面其他重启生效项和动态项见 [docs/STEP6_ACCEPTANCE.md](docs/STEP6_ACCEPTANCE.md)。
-- 停机期间 `DataRuntimeService` 拒绝执行配置修改；指标、配置和连接池快照通过该内部服务获取，第 7 步再提供 ADMIN 页面/API。
+- 清理调度 `cleanup.schedule` 默认 `0 30 2 * * *`（UTC，重启生效）；`log.call.retention-days`、`log.audit.retention-days` 和 `cleanup.batch-size` 在每次清理时读取。
+- 停机期间设置中心拒绝修改运行配置；设置、配置、指标和连接池快照通过 `/api/admin/settings`、`/api/admin/data-runtime` 获取，均要求管理员 access token。
 
 ## 本地测试数据
 
@@ -188,8 +195,9 @@ java -cp $h2 org.h2.tools.Shell ^
 
 - 第 5 步实现 JSON + 基础 CRUD；不支持分页、排序、聚合、JOIN、复杂 DSL 或字段级权限，这些属于后续计划或专门设计。
 - 第 6 步已实现统一接收/排队/执行调度、执行中取消、单源并发、接收/排队内存预算和优雅停机；元数据仍每次按真实 JDBC 元数据解析，缓存尚未接入。数据面限额只约束网关实际读取/保留的内容，不覆盖解析对象图或 JDBC 驱动内部预取。
-- 调用日志、驱动、数据源页面为第 3 步恢复/基础版；完整后台页面、设置、审计和清理任务在第 7 步。当前没有公开的数据面配置/状态 HTTP 接口，`DataRuntimeService` 供第 7 步接入。
+- 第 7 步已补设置中心、数据/旧接口调用日志、管理审计、清理任务与记录、用户页面和运行状态页面；数据面配置/状态现通过 ADMIN 接口提供。设置中心不保存密码/Token 等敏感配置，敏感值仍只从环境变量提供。
 - 登录失败计数在当前单实例内存中，进程重启后清零；多实例部署需要共享存储方案。
 - endpoint 模板 CRUD 尚未实现；机器 Token 当前直接配置数据源、插件、允许表和操作。
-- 管理端前端已恢复基本认证、改密、数据源、驱动、Token 管理；不是第 7 步的完整最终页面。
+- 元数据缓存尚未接入；`metadata.cache-ttl-seconds` 在设置中心展示，但当前不驱动缓存。日志清理为每实例定时执行，不提供跨实例分布式调度锁。
+- 管理审计记录管理端变更请求的 method/path、操作者、结果、来源 IP 和 traceId，不记录请求体、查询串、Token 或密码；完整异常只进入服务端诊断日志。
 - 生产元数据库计划切 MySQL；迁移脚本按 MySQL 兼容写法维护，真实 MySQL 验证见文档。

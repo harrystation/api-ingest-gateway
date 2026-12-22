@@ -211,7 +211,7 @@ DELETE 的 `operation` 为 `DELETE`。写操作为 0 行受影响时仍为成功
 | 401 | `UNAUTHENTICATED` | token 无效/过期/端点不匹配 |
 | 403 | `FORBIDDEN` / `REGISTRATION_DISABLED` | 无权限/注册关闭 |
 | 404 | `NOT_FOUND` | 有效认证上下文下的对象不存在 |
-| 409 | `VERSION_CONFLICT` / `TOKEN_CONFIG_CHANGED` / `TARGET_CONSTRAINT_VIOLATION` / `TARGET_DEADLOCK` | 版本/绑定配置冲突、约束、死锁 |
+| 409 | `VERSION_CONFLICT` / `CLEANUP_RUNNING` / `TOKEN_CONFIG_CHANGED` / `TARGET_CONSTRAINT_VIOLATION` / `TARGET_DEADLOCK` | 版本/绑定配置冲突、清理任务并发、约束、死锁 |
 | 413/415 | `PAYLOAD_TOO_LARGE` / `UNSUPPORTED_MEDIA_TYPE` | 大小、Content-Type 与插件不匹配 |
 | 422 | `TRANSACTION_UNSUPPORTED` / `ATOMIC_BATCH_UNSUPPORTED` / `TYPE_UNSUPPORTED` / `CAPABILITY_UNSUPPORTED` / `IDENTIFIER_UNSUPPORTED` / `METADATA_READ_FAILED` / `RESPONSE_TOO_LARGE` | 能力/类型/策略/目标标识/元数据/响应大小不支持 |
 | 429 | `LOGIN_LOCKED` / `DATA_INTAKE_BUSY` / `DATA_INTAKE_MEMORY_LIMIT` / `DATA_QUEUE_FULL` / `DATA_QUEUE_TIMEOUT` / `DATA_QUEUE_MEMORY_LIMIT` | 登录锁定或接收/排队容量不足；附 Retry-After |
@@ -307,6 +307,37 @@ DELETE 的 `operation` 为 `DELETE`。写操作为 0 行受影响时仍为成功
 - `data.statement-timeout-seconds=10`，`data.shutdown-drain-seconds=30`
 - `server.async-timeout-seconds=50`，`server.tomcat.threads.max=100`（部署属性，重启生效）
 - `log.call.retention-days=30`，`log.audit.retention-days=90`，`cleanup.batch-size=1000`
+- `cleanup.schedule='0 30 2 * * *'`（Step 7 的 V3 迁移新增；Spring cron，UTC，重启生效）
 - `driver.upload.max-size-mb=50`，`storage.jdbc-dir=plugins/jdbc`
 - 配置键集合见 `com.harrystation.ingest.config.ConfigKeys`。
 - 硬上限/交叉校验：队列容量 0-1000、排队超时 1-120、执行预算 1-120、队列/接收内存 1-1024 MiB、接收并发 1-100、全局并发 1-100、单请求体最大 5 MiB、Retry-After 1-60、停机排空 1-300；`排队超时 + 执行预算 + 5 秒响应余量 <= HTTP 异步超时`；接收/排队内存不得小于单请求体上限；数据源 `maxConcurrency <= poolMax`。动态/重启生效规则见第 8 节。
+
+## 11. 运行管理（Step 7）
+
+### 11.1 设置中心
+
+- `GET /api/admin/settings` 列出安全的 `system_config` 行（key、value、type、group、description、restartRequired、version、updatedBy、updatedAt）。含 `password`、`secret`、`credential`、`private-key`、`token`、`api-key` 等敏感词的键不会展示，也不允许通过此接口修改；敏感配置继续只由环境变量/密钥管理提供。
+- `PUT /api/admin/settings` 接收 `{changes:[{key,value,version}]}`。所有项的版本、类型、范围、交叉约束先整体校验，再在一个事务中分组更新；任何一项版本不符或校验失败都不写入。版本冲突返回 409 `VERSION_CONFLICT`；数据面进入停机排空后返回 503 `SERVICE_DRAINING`。
+- 数据面键复用 Step 6 的硬上限和交叉校验；其余键的范围：认证 TTL/锁定、INSERT/select 限制、数据源默认并发/连接池、上传大小、元数据 TTL、日志保留、清理批大小。`data.select.default-limit <= data.select.max-limit`、`datasource.pool-min <= datasource.pool-max`、`datasource.default-concurrency <= datasource.pool-max`。
+- 重启生效项与依赖它的动态项同时提交时，会同时校验**重启前**（旧重启项值 + 新动态值）和**重启后**（全部新值）的交叉约束；任一不满足返回 400 且不持久化。这样可以避免“保存成功、重启前却处于超时/内存交叉违规”的窗口。
+- `cleanup.schedule` 必须是 Spring cron（6 段）表达式；`storage.jdbc-dir` 必须是存储根下的相对路径。`restartRequired` 由数据库行返回；数据面并发/排队超时/执行预算/重试/接收并发/单请求体限制按 Step 6 语义生效，队列容量/队列或接收内存/HTTP 异步超时/清理调度需重启。设置中心只展示/修改安全配置，不保存业务凭据。
+
+### 11.2 调用日志与运行状态
+
+- `GET /api/admin/data-call-logs` 查询 `data_call_log`，支持 `limit`（默认 100，最大 500）、`requestId`、`traceId`、`tokenId`、`dataSourceId`、`operation`、`status` 过滤，按 id 倒序返回安全字段（不返回请求/响应体、Token 明文或 SQL）。
+- `GET /api/admin/logs` 保留旧 `/api/insert` 的 `ingest_log` 查询；前端“调用日志”页分为机器 Token 数据 API 与旧接口两个页签。
+- `GET /api/admin/data-runtime` 返回内部 `DataRuntimeService.snapshot()`：配置快照、restartRequired、draining、Step 6 指标（全局/单源执行、接收/排队字节、拒绝/超时/取消）和目标连接池 active/idle/total/waiting/acquire timeout/lease/poolMax。快照不含凭据、Token 或 SQL。
+- 运行状态页和设置中心按上述只读/版本语义展示，不在浏览器拼 SQL。
+
+### 11.3 管理审计
+
+- `/api/admin/**` 的非 GET/HEAD/OPTIONS 请求在完成后由 `AdminAuditInterceptor` 写入 `admin_audit_log`：actor、method/path、objectType/objectId、HTTP 结果、脱敏摘要、来源 IP、traceId。请求体、查询串、Token 和密码不写入审计。
+- `GET /api/admin/audit-logs` 支持 `limit`（最大 500）、`actor`、`action`（包含匹配）、`result`、`objectType`、`objectId` 过滤。审计写入失败只记录服务端告警，不改变管理请求已经产生的结果。
+- 审计与调用日志写入都只保留安全摘要；完整异常链只进入受访问控制的服务端诊断日志。
+
+### 11.4 日志保留清理
+
+- `log.call.retention-days` 控制 `data_call_log` 和旧 `ingest_log`，`log.audit.retention-days` 控制 `admin_audit_log`；`cleanup.batch-size` 控制每批删除行数。清理按 id 分批删除，单批失败不会回滚已完成的合法删除，任务记录标记 `FAILED` 和安全错误类型，下一轮继续。
+- 启动时按 `cleanup.schedule`（默认 `0 30 2 * * *`，UTC）注册定时任务；该项重启生效。`GET /api/admin/cleanup-runs` 返回运行历史；`POST /api/admin/cleanup-runs` 立即执行同一清理流程，结果写入 `cleanup_run`，并发执行返回 409 `CLEANUP_RUNNING`。
+- 清理只删除超过保留期的日志行，不修改业务数据；清理运行历史本身不自动删除。管理页面提供清理记录和立即清理入口。
+- 安全边界：日志清理不承诺跨实例互斥；多实例可能各自执行定时清理，删除操作按主键幂等。该首版不引入分布式调度锁。

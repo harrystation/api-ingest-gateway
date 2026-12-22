@@ -15,7 +15,7 @@ Step 2 管理接口：[docs/DRIVER_DATASOURCE_API.md](DRIVER_DATASOURCE_API.md)
 | 4 | JSON + INSERT 最小链路 | 已完成（已 review） |
 | 5 | 完整 CRUD | 已完成（已 review） |
 | 6 | 完整并发控制 | 已完成（已 review，含 review 修复） |
-| 7 | 后台与运行管理 | 未开始 |
+| 7 | 后台与运行管理 | 已实现，待 review |
 | 8 | 集成与故障验收 | 未开始 |
 
 ## 执行约定
@@ -76,6 +76,8 @@ Step 2 管理接口：[docs/DRIVER_DATASOURCE_API.md](DRIVER_DATASOURCE_API.md)
 > **Step 5 状态（review 通过，含 P1 修复）**：在共享 `/api/v1/data`、JSON 插件、Token 认证、物理表授权、有界执行池和异步取消保护上实现 SELECT/UPDATE/DELETE 基础 CRUD；SELECT 显式列、简单 AND where、默认 100/最大 1000 的 limit、`limit+1` 截断、类型转换和响应大小限制；UPDATE/DELETE 非空 where、主键/生成列保护、参数化条件与更新值、0 行成功、事务/非事务策略；四类操作写入 `data_call_log`。H2 全量测试与隔离真实 MySQL 验证记录见 [docs/STEP5_ACCEPTANCE.md](STEP5_ACCEPTANCE.md)，SELECT 文本有界读取/响应有界计数的 P1 修复见 [docs/STEP5_REVIEW_FIXES.md](STEP5_REVIEW_FIXES.md)。分页、排序、聚合、JOIN、复杂 DSL、字段级权限和资源权限不提前实现；第 6 步继续负责公平调度、独立排队超时、内存预算、执行中取消、动态调整与优雅停机。
 >
 > **Step 6 状态（review 通过，含两处 review 修复）**：`/api/v1/data` 与 `/api/insert` 共用接收并发/内存预算、原始请求体所有权转移、排队容量/内存/超时、全局和单源公平执行许可、执行预算/Statement 取消、数据源停用队列取消、运行时配置快照、指标/日志、MySQL 锁等待/取消/死锁验证和显式停机顺序。具体实现、验证和边界见 [docs/STEP6_ACCEPTANCE.md](STEP6_ACCEPTANCE.md)，实现 commit 为 `f1a9977`。review 修复停机排空毫秒/纳秒换算和计时回调延迟时启动前再次检查排队期限，见 [docs/STEP6_REVIEW_FIXES.md](STEP6_REVIEW_FIXES.md)。保留 Step 5 的有界文本读取、响应预算、事务失败连接淘汰和旧接口兼容；不增加元数据缓存、复杂权限、自动重试或 V2 功能。
+>
+> **Step 7 状态（实现完成，待 review）**：新增 ADMIN 设置中心（版本化原子更新、硬上限/交叉校验、敏感键排除、重启语义）、机器 Token/旧接口调用日志查询、管理审计、定时与手动分批清理、清理运行历史、数据面运行状态快照，以及用户/设置/运行状态/调用日志/审计/清理页面；V3 迁移增加 `cleanup.schedule`。具体实现、验证和边界见 [docs/STEP7_ACCEPTANCE.md](STEP7_ACCEPTANCE.md)，实现 commit 为 `acef505`，重启前/重启后交叉约束加固为 `112ae6b`。保留既有数据面并发/取消/停机行为，不进入第 8 步，不实现 endpoint 模板、元数据缓存或分布式清理锁。
 >
 > **第 4/5 步执行边界已落地**：`PhysicalTableResolver` 先按驱动元数据规则把 token 允许表和请求表解析到同一个真实物理对象，核对授权后使用该对象生成 SQL；排队期间不持有目标 JDBC 连接，工作线程在获准执行和排队后重查 token 状态、允许表/操作及数据源/插件绑定。
 
