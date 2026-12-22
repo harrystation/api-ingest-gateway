@@ -497,6 +497,9 @@ class DataQueueTests {
             mockMvc.perform(asyncDispatch(first))
                 .andExpect(status().isServiceUnavailable())
                 .andExpect(jsonPath("$.code").value("CONNECTION_POOL_TIMEOUT"));
+            var poolMetrics = managedSources.poolMetrics().get(dataSourceId);
+            assertNotNull(poolMetrics);
+            assertTrue(poolMetrics.acquireTimeouts() >= 1);
 
             held.close();
             held = null;
