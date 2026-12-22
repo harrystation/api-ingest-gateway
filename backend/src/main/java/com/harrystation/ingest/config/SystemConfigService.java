@@ -1,20 +1,28 @@
 package com.harrystation.ingest.config;
 
 import com.harrystation.ingest.common.ApiException;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @Service
 public class SystemConfigService {
 
+    public record ConfigChange(String key, String value, Long version) {
+    }
+
     private final SystemConfigRepository repository;
+    private final TransactionTemplate transactionTemplate;
     private final Map<String, String> cache = new ConcurrentHashMap<>();
 
-    public SystemConfigService(SystemConfigRepository repository) {
+    public SystemConfigService(SystemConfigRepository repository, TransactionTemplate transactionTemplate) {
         this.repository = repository;
+        this.transactionTemplate = transactionTemplate;
     }
 
     public String getString(String key, String defaultValue) {
@@ -67,6 +75,73 @@ public class SystemConfigService {
             repository.updateValue(row.key(), normalized, updatedBy);
             cache.remove(row.key());
         }
+    }
+
+    /**
+     * Versioned, atomic multi-key update used by the administration settings
+     * center. All expected versions and value types are checked before any row
+     * is updated; the actual updates run in one transaction.
+     */
+    public List<SystemConfigRow> updateValuesVersioned(
+        List<ConfigChange> changes,
+        String updatedBy
+    ) {
+        if (changes == null || changes.isEmpty()) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "设置项不能为空");
+        }
+        String actor = updatedBy == null || updatedBy.isBlank() ? "system" : updatedBy;
+        Map<String, String> normalized = new LinkedHashMap<>();
+        Map<String, Long> expectedVersions = new LinkedHashMap<>();
+        for (ConfigChange change : changes) {
+            if (change == null || change.key() == null || change.key().isBlank()) {
+                throw new ApiException(HttpStatus.BAD_REQUEST, "设置项不能为空");
+            }
+            if (normalized.containsKey(change.key())) {
+                throw new ApiException(HttpStatus.BAD_REQUEST, "设置项重复: " + change.key());
+            }
+            SystemConfigRow row = repository.find(change.key());
+            if (row == null) {
+                throw new ApiException(HttpStatus.BAD_REQUEST, "未知设置项: " + change.key());
+            }
+            if (change.version() == null) {
+                throw new ApiException(HttpStatus.BAD_REQUEST, "设置项缺少版本: " + change.key());
+            }
+            if (row.version() != change.version()) {
+                throw versionConflict(change.key());
+            }
+            normalized.put(row.key(), normalize(row, change.value()));
+            expectedVersions.put(row.key(), change.version());
+        }
+        transactionTemplate.executeWithoutResult(status -> {
+            for (Map.Entry<String, String> entry : normalized.entrySet()) {
+                int updated = repository.updateValueIfVersion(
+                    entry.getKey(),
+                    entry.getValue(),
+                    actor,
+                    expectedVersions.get(entry.getKey()));
+                if (updated == 0) {
+                    throw versionConflict(entry.getKey());
+                }
+            }
+        });
+        for (String key : normalized.keySet()) {
+            cache.remove(key);
+        }
+        List<SystemConfigRow> result = new ArrayList<>();
+        for (String key : normalized.keySet()) {
+            SystemConfigRow row = repository.find(key);
+            if (row != null) {
+                result.add(row);
+            }
+        }
+        return result;
+    }
+
+    private static ApiException versionConflict(String key) {
+        return new ApiException(
+            HttpStatus.CONFLICT,
+            "VERSION_CONFLICT",
+            "设置项已被其他操作修改: " + key);
     }
 
     private static String normalize(SystemConfigRow row, String raw) {

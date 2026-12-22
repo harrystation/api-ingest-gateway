@@ -1,0 +1,53 @@
+package com.harrystation.ingest.config;
+
+import com.harrystation.ingest.auth.AdminAuthInterceptor;
+import com.harrystation.ingest.auth.AuthUser;
+import java.util.ArrayList;
+import java.util.List;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestAttribute;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+@RequestMapping("/api/admin/settings")
+public class SettingsController {
+
+    public record SettingChange(String key, String value, Long version) {
+    }
+
+    public record SettingsUpdateRequest(List<SettingChange> changes) {
+    }
+
+    private final AdminSettingsService settingsService;
+
+    public SettingsController(AdminSettingsService settingsService) {
+        this.settingsService = settingsService;
+    }
+
+    @GetMapping
+    public List<SystemConfigRow> list() {
+        return settingsService.list();
+    }
+
+    @PutMapping
+    public List<SystemConfigRow> update(
+        @RequestBody SettingsUpdateRequest request,
+        @RequestAttribute(AdminAuthInterceptor.CURRENT_USER_ATTRIBUTE) AuthUser actor
+    ) {
+        List<AdminSettingsService.Change> changes = new ArrayList<>();
+        if (request != null && request.changes() != null) {
+            for (SettingChange change : request.changes()) {
+                if (change != null) {
+                    changes.add(new AdminSettingsService.Change(
+                        change.key(),
+                        change.value(),
+                        change.version()));
+                }
+            }
+        }
+        return settingsService.update(changes, actor.username());
+    }
+}

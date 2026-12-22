@@ -66,6 +66,10 @@ public class DataRuntimeService {
         this.dataSourceRegistry = dataSourceRegistry;
     }
 
+    public boolean supportsSetting(String key) {
+        return RANGES.containsKey(key);
+    }
+
     public Map<String, Object> snapshot() {
         Map<String, Object> snapshot = new LinkedHashMap<>();
         snapshot.put("configuration", configuration());
@@ -77,14 +81,26 @@ public class DataRuntimeService {
     }
 
     public void update(Map<String, String> values, String updatedBy) {
-        if (values == null || values.isEmpty()) {
-            throw new ApiException(HttpStatus.BAD_REQUEST, "设置项不能为空");
-        }
         if (executionPool.isDraining()) {
             throw new ApiException(
                 HttpStatus.SERVICE_UNAVAILABLE,
                 "SERVICE_DRAINING",
                 "服务停机阶段不允许修改数据执行配置");
+        }
+        validateChanges(values);
+        configService.updateValues(values, updatedBy == null ? "data-runtime" : updatedBy);
+        executionPool.refreshConfiguration();
+        log.info("Data runtime settings updated: keys={}, updatedBy={}", values.keySet(), updatedBy);
+    }
+
+    /**
+     * Validate a proposed data-runtime change set without persisting it. The
+     * settings center uses this so all keys (data and non-data) share the same
+     * hard limits and cross checks.
+     */
+    public void validateChanges(Map<String, String> values) {
+        if (values == null || values.isEmpty()) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "设置项不能为空");
         }
         Map<String, Integer> current = currentValues();
         for (Map.Entry<String, String> entry : values.entrySet()) {
@@ -113,9 +129,6 @@ public class DataRuntimeService {
             current.put(entry.getKey(), parsed);
         }
         validateCrossValues(current);
-        configService.updateValues(values, updatedBy == null ? "data-runtime" : updatedBy);
-        executionPool.refreshConfiguration();
-        log.info("Data runtime settings updated: keys={}, updatedBy={}", values.keySet(), updatedBy);
     }
 
     private Map<String, Object> configuration() {

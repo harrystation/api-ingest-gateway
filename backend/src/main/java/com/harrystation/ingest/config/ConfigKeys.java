@@ -42,6 +42,7 @@ public final class ConfigKeys {
     public static final String LOG_CALL_RETENTION_DAYS = "log.call.retention-days";
     public static final String LOG_AUDIT_RETENTION_DAYS = "log.audit.retention-days";
     public static final String CLEANUP_BATCH_SIZE = "cleanup.batch-size";
+    public static final String CLEANUP_SCHEDULE = "cleanup.schedule";
 
     public static final String STORAGE_JDBC_DIR = "storage.jdbc-dir";
 }

@@ -349,4 +349,59 @@ export const api = {
     const { data } = await client.get('/api/admin/logs', { params: { limit } })
     return data
   },
+
+  async listDataCallLogs(params = {}) {
+    const { data } = await client.get('/api/admin/data-call-logs', { params })
+    return data
+  },
+
+  async listSettings() {
+    const { data } = await client.get('/api/admin/settings')
+    return data
+  },
+
+  async updateSettings(changes) {
+    const { data } = await client.put('/api/admin/settings', { changes })
+    return data
+  },
+
+  async getDataRuntime() {
+    const { data } = await client.get('/api/admin/data-runtime')
+    return data
+  },
+
+  async listAuditLogs(params = {}) {
+    const { data } = await client.get('/api/admin/audit-logs', { params })
+    return data
+  },
+
+  async listCleanupRuns(limit = 100) {
+    const { data } = await client.get('/api/admin/cleanup-runs', { params: { limit } })
+    return data
+  },
+
+  async runCleanup() {
+    const { data } = await client.post('/api/admin/cleanup-runs')
+    return data
+  },
+
+  async listUsers() {
+    const { data } = await client.get('/api/admin/users')
+    return data
+  },
+
+  async createUser(payload) {
+    const { data } = await client.post('/api/admin/users', payload)
+    return data
+  },
+
+  async updateUser(id, payload) {
+    const { data } = await client.put(`/api/admin/users/${id}`, payload)
+    return data
+  },
+
+  async resetUserPassword(id, newPassword) {
+    const { data } = await client.post(`/api/admin/users/${id}/reset-password`, { newPassword })
+    return data
+  },
 }

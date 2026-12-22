@@ -10,6 +10,11 @@ import DriversView from './views/DriversView.vue'
 import TokensView from './views/TokensView.vue'
 import ApiKeysView from './views/ApiKeysView.vue'
 import LogsView from './views/LogsView.vue'
+import UsersView from './views/UsersView.vue'
+import SettingsView from './views/SettingsView.vue'
+import RuntimeStatusView from './views/RuntimeStatusView.vue'
+import AuditLogsView from './views/AuditLogsView.vue'
+import CleanupRunsView from './views/CleanupRunsView.vue'
 
 const routes = [
   { path: '/login', component: LoginView, meta: { public: true } },
@@ -26,6 +31,11 @@ const routes = [
       { path: 'tokens', component: TokensView },
       { path: 'api-keys', component: ApiKeysView },
       { path: 'logs', component: LogsView },
+      { path: 'users', component: UsersView },
+      { path: 'settings', component: SettingsView },
+      { path: 'runtime', component: RuntimeStatusView },
+      { path: 'audit-logs', component: AuditLogsView },
+      { path: 'cleanup-runs', component: CleanupRunsView },
     ],
   },
   { path: '/:pathMatch(.*)*', redirect: '/datasources' },

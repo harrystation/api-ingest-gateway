@@ -15,6 +15,11 @@
         <el-menu-item index="/tokens">访问 Token</el-menu-item>
         <el-menu-item index="/api-keys">旧 API Key</el-menu-item>
         <el-menu-item index="/logs">调用日志</el-menu-item>
+        <el-menu-item index="/users">用户管理</el-menu-item>
+        <el-menu-item index="/settings">设置中心</el-menu-item>
+        <el-menu-item index="/runtime">运行状态</el-menu-item>
+        <el-menu-item index="/audit-logs">审计日志</el-menu-item>
+        <el-menu-item index="/cleanup-runs">清理记录</el-menu-item>
       </el-menu>
     </el-aside>
     <el-container>
@@ -79,6 +84,7 @@ async function logout() {
 
 .aside {
   background: #1f2d3d;
+  overflow-y: auto;
 }
 
 .logo {

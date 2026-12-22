@@ -56,4 +56,19 @@ public class SystemConfigRepository {
             updatedBy,
             key);
     }
+
+    public int updateValueIfVersion(
+        String key,
+        String value,
+        String updatedBy,
+        long expectedVersion
+    ) {
+        return jdbcTemplate.update(
+            "UPDATE system_config SET config_value = ?, updated_by = ?, version = version + 1, "
+                + "updated_at = CURRENT_TIMESTAMP WHERE config_key = ? AND version = ?",
+            value,
+            updatedBy,
+            key,
+            expectedVersion);
+    }
 }
