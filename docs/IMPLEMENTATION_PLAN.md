@@ -69,7 +69,7 @@ Step 2 管理接口：[docs/DRIVER_DATASOURCE_API.md](DRIVER_DATASOURCE_API.md)
 4. 认证/注册/改密/refresh/CSRF 的自动化测试不足，编译和手工验证不等于验收；第 3 步补齐。
 5. OpenAPI 全文尚未生成；最迟在第 3 步前端正式接入新接口前补齐。
 
-> **Step 3 状态（待 review）**：登录、注册开关、首次改密、JWT/refresh 会话、登录失败锁定、机器 Token 管理和可复用 Token 认证/作用域服务、OpenAPI、管理前端恢复已完成。refresh 事务/并发/重放/改密与停用竞态、最后管理员并发保护、前端会话代次与旧 refresh 响应隔离已补齐测试；真实前端联调记录和测试命令见 [docs/STEP3_ACCEPTANCE.md](STEP3_ACCEPTANCE.md)。endpoint 模板在本步按“可选”未实现，留在后续配置/管理页面步骤。
+> **Step 3 状态（待 review）**：登录、注册开关、首次改密、JWT/refresh 会话、登录失败锁定、机器 Token 管理和可复用 Token 认证/作用域服务、OpenAPI、管理前端恢复已完成。refresh 事务/并发/重放/改密与停用竞态、最后管理员并发保护、前端会话代次、旧 refresh 响应隔离和 Cookie 写入串行化已补齐测试；真实前端联调记录和测试命令见 [docs/STEP3_ACCEPTANCE.md](STEP3_ACCEPTANCE.md)。endpoint 模板在本步按“可选”未实现，留在后续配置/管理页面步骤。
 >
 > **第 4 步必须遵守的执行边界**：`ApiTokenScopeService` 当前比较结构化名称；执行链必须先把授权表和请求表解析到同一个真实物理对象，再核对授权并用该对象生成 SQL，不能授权检查后改用另一套默认 catalog/schema 执行。
 

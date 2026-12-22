@@ -1,7 +1,7 @@
 # Step 3 认证与机器 Token 交付记录
 
 日期：2026-12-22  
-范围：登录/注册开关/首次改密、JWT access + 旋转 refresh 会话、登录失败锁定、机器 Token 管理、可复用 Token 认证与作用域校验、管理前端恢复、OpenAPI；以及 review 后的最后管理员并发保护和前端会话代次修复。
+范围：登录/注册开关/首次改密、JWT access + 旋转 refresh 会话、登录失败锁定、机器 Token 管理、可复用 Token 认证与作用域校验、管理前端恢复、OpenAPI；以及 review 后的最后管理员并发保护、前端会话代次和 Cookie 写入顺序修复。
 
 ## 1. 完成内容
 
@@ -48,17 +48,21 @@
 - `UserService.update` 在事务内先通过 `AdminMembershipGuard` 锁定 `system_config` 中由 V2 初始化的稳定行，再锁定目标用户并执行启用的 ADMIN 计数和角色/启停变更。管理员数量检查与移除操作因此共享同一个跨实例数据库串行化边界，未使用单实例 Java 锁，也没有无序锁多个用户行。
 - 锁顺序固定为“共享守卫行 → 目标用户行”；新增 `LastAdminConcurrencyTests`，使用两个独立 `UserService`/事务模板实例并发执行，覆盖“两个 ADMIN 互相停用”和“两个 ADMIN 分别降级自己”，断言最多一个成功、失败方为 `LAST_ADMIN`，最终仍有一个启用的 ADMIN。
 
-### [P2] 前端过期 refresh 响应隔离
+### [P2] 前端过期 refresh 响应与 Cookie 顺序隔离
 
 - `api.js` 增加 `sessionGeneration`：清理、退出、重新登录时推进代次；refresh 和 `me` 只有在代次未变化时才允许更新会话。
-- refresh 响应在写入会话前校验代次；旧代次响应不恢复旧会话。
-- 登录和退出期间通过会话切换计数阻止启动新的 refresh；退出请求的 CSRF 头在清理会话前读取。
-- `refreshPromise` 的 finally 使用 Promise 身份比较，旧 refresh 结束时不会清掉新一轮 refreshPromise。
+- `refresh`、`login`、`logout`、`change-password` 全部进入同一个 Cookie 写入队列，后一个请求必须等待前一个请求响应完整处理后才发送；登录/退出会先禁止新的 refresh，再等待已有 refresh 完成。
+- 并发的登录、退出也经过同一队列；`change-password` 使用跳过自动 refresh 的请求，避免在队列内再次入队造成死锁。
+- 切换会话期间，refresh 被拒绝且不会触发清理/跳转；`refreshPromise` 的 finally 使用 Promise 身份比较，旧 refresh 结束时不会清掉新一轮 refreshPromise。
 - 新增 `frontend/tests/session-race.test.mjs`（Node 内置测试运行器，无额外依赖），覆盖：
-  - refresh 已发出 → 退出完成 → 旧 refresh 响应到达；
-  - 旧 refresh 未完成 → 新账号登录 → 旧响应到达；
-  - 旧 refresh finally 与新一轮 refreshPromise 交错；
-  - 退出期间禁止发起新 refresh。
+  - logout 等待在途 refresh，再发送；
+  - 新账号登录等待在途 refresh，旧响应不覆盖新会话；
+  - 并发 login/logout 串行且 logout 获胜；
+  - 登录/退出期间禁止发起新 refresh；
+  - change-password 等待在途 refresh；
+  - change-password 401 不触发嵌套 refresh；
+  - 旧 refresh finally 与新一轮 refreshPromise 交错。
+- 新增真实浏览器测试 [scripts/verify-step3-browser-cookie-race.mjs](../scripts/verify-step3-browser-cookie-race.mjs)：Node 反向代理在浏览器看到 refresh 响应头之前扣住该响应，验证真实浏览器 Cookie 存储下的顺序，而不是只验证 JS 内存。
 
 ### 第 4 步集成边界（记录）
 
@@ -88,7 +92,7 @@ cd frontend
 pnpm test:session
 ```
 
-结果（实际执行）：`4 tests, 4 pass, 0 fail`。测试使用 Node 内置测试运行器和本地 HTTP 假后端，覆盖旧 refresh 响应、退出/重新登录交错、旧 finally 不清理新 Promise、退出期间禁止新 refresh。
+结果（实际执行）：`7 tests, 7 pass, 0 fail`。测试使用 Node 内置测试运行器和本地 HTTP 假后端，覆盖 Cookie 写入队列的请求顺序、登录/退出/refresh/change-password 交错以及旧 refresh Promise 清理。
 
 ### 前端构建
 
@@ -153,7 +157,29 @@ E2E_RESULT=PASS
 SUMMARY=14 checks
 ```
 
-说明：登录后先被强制跳转改密；改密前刷新页面仍能恢复 must-change 会话；改密后旧密码登录失败、新密码登录成功；登录后刷新页面可恢复管理会话；Token 创建弹窗显示一次性明文并在关闭后清空；退出后回到登录页；注册关闭时直达注册页显示“注册未开放”。
+说明：登录后先被强制跳转改密；改密前刷新页面仍能恢复 must-change 会话；改密后旧密码登录失败、新密码登录成功；登录后刷新页面可恢复管理会话；Token 创建弹窗显示一次性明文并在关闭后清空；退出后回到登录页；注册关闭时直达注册页显示“注册未开放”。Cookie 写入队列修复后再次执行，14 项仍通过。
+
+### 真实浏览器 Cookie 顺序测试
+
+脚本：[scripts/verify-step3-browser-cookie-race.mjs](../scripts/verify-step3-browser-cookie-race.mjs)。前提：后端 jar 在 `127.0.0.1:3317` 使用全新隔离元数据库，Edge headless 在 `127.0.0.1:9222` 开启远程调试。脚本在 `127.0.0.1:3316` 启动反向代理，实际承接浏览器静态页面/API，并在转发 `/api/auth/refresh` 响应前将其扣住，确保浏览器尚未处理旧 `Set-Cookie`。
+
+实际执行结果：
+
+```text
+PASS browser-login-admin1
+PASS old-refresh-in-flight
+PASS login-waits-for-refresh
+PASS old-refresh-released-before-login - release index 4, login index 5
+PASS cookie-switch-survives-page-refresh - browser restored e2e-admin2
+PASS old-refresh-in-flight-before-logout
+PASS logout-waits-for-refresh
+PASS logout-after-refresh-release - release index 10, logout index 11
+PASS logout-survives-full-page-reload - protected route redirected to login after reload
+E2E_RESULT=PASS
+SUMMARY=9 checks
+```
+
+该测试验证的是浏览器 Cookie 层：旧账号 refresh 响应延迟期间，新账号登录请求不会发出；释放后登录才发送并覆盖 Cookie，刷新页面恢复新账号。退出场景下 logout 等待在途 refresh，释放后退出请求才发送；完整重载受保护路由仍保持退出。脚本创建的两个 ADMIN 账号和密码均为隔离测试环境的一次性本地数据。
 
 ## 4. 已知限制 / 未完成项
 
@@ -161,5 +187,5 @@ SUMMARY=14 checks
 - endpoint 模板按本步“可选”要求未实现，后续再与配置/管理页面步骤一起补齐。
 - 登录失败计数在当前单实例内存中，进程重启后清零；多实例部署需要共享存储方案。
 - 调用日志、旧 API Key、驱动和数据源页面是 Step 3 的恢复/基础版，不是第 7 步完整最终页面。
-- 前端真实浏览器联调仍使用临时 CDP 脚本，未提交到仓库；已提交 4 个轻量 Node 会话竞态测试（`pnpm test:session`），未搭建完整前端 E2E 框架。
+- 完整 UI 流程联调使用临时 CDP 脚本，未提交到仓库；新增的真实浏览器 Cookie 竞态测试脚本已提交到 `scripts/`，轻量 Node 会话竞态测试为 `pnpm test:session`（7 项），未搭建完整前端 E2E 框架。
 - 本步未修改 V1/V2 迁移，未部署、未推送远程仓库。

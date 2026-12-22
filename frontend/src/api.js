@@ -14,6 +14,7 @@ let csrfToken = null
 let sessionGeneration = 0
 let sessionTransitionCount = 0
 let refreshPromise = null
+let cookieWriteQueue = Promise.resolve()
 
 function readCookie(name) {
   const prefix = `${name}=`
@@ -26,9 +27,15 @@ function readCookie(name) {
   return ''
 }
 
-function csrfHeaders() {
-  const value = readCookie('csrf_token') || csrfToken
+function csrfHeaders(fallbackToken = csrfToken) {
+  const value = readCookie('csrf_token') || fallbackToken
   return value ? { 'X-CSRF-Token': value } : {}
+}
+
+function enqueueCookieWrite(task) {
+  const result = cookieWriteQueue.then(task, task)
+  cookieWriteQueue = result.catch(() => {})
+  return result
 }
 
 function setSession(data) {
@@ -56,22 +63,29 @@ function redirectToLogin() {
   }
 }
 
+function transitionError() {
+  const error = new Error('会话正在切换')
+  error.sessionTransition = true
+  return error
+}
+
 async function refreshSession() {
   if (sessionTransitionCount > 0) {
-    throw new Error('会话正在切换')
+    throw transitionError()
   }
   if (!refreshPromise) {
     const generation = sessionGeneration
-    const promise = (async () => {
+    const fallbackCsrf = csrfToken
+    const promise = enqueueCookieWrite(async () => {
       const { data } = await authClient.post('/api/auth/refresh', null, {
-        headers: csrfHeaders(),
+        headers: csrfHeaders(fallbackCsrf),
       })
       if (generation !== sessionGeneration) {
         throw new Error('刷新结果已失效')
       }
       setSession(data)
       return data
-    })().finally(() => {
+    }).finally(() => {
       if (refreshPromise === promise) {
         refreshPromise = null
       }
@@ -95,7 +109,7 @@ client.interceptors.response.use(
   async (error) => {
     const status = error.response?.status
     const original = error.config
-    if (status !== 401 || !original || original._authRetry) {
+    if (status !== 401 || !original || original._authRetry || original._skipAuthRefresh) {
       return Promise.reject(error)
     }
     const requestGeneration = original._sessionGeneration
@@ -122,7 +136,7 @@ client.interceptors.response.use(
     try {
       await refreshSession()
     } catch (refreshError) {
-      if (requestGeneration === sessionGeneration) {
+      if (!refreshError?.sessionTransition && requestGeneration === sessionGeneration) {
         clearSession()
         redirectToLogin()
       }
@@ -144,30 +158,36 @@ export function errorMessage(error) {
 
 export const api = {
   async login(username, password) {
+    sessionTransitionCount += 1
     clearSession()
     const generation = sessionGeneration
-    sessionTransitionCount += 1
-    try {
-      const { data } = await authClient.post('/api/auth/login', { username, password })
-      if (generation !== sessionGeneration) {
-        throw new Error('登录会话状态已变化')
+    return enqueueCookieWrite(async () => {
+      try {
+        const { data } = await authClient.post('/api/auth/login', { username, password })
+        if (generation !== sessionGeneration) {
+          throw new Error('登录会话状态已变化')
+        }
+        setSession(data)
+        return data
+      } finally {
+        sessionTransitionCount -= 1
       }
-      setSession(data)
-      return data
-    } finally {
-      sessionTransitionCount -= 1
-    }
+    })
   },
 
   async logout() {
-    const headers = csrfHeaders()
+    const fallbackCsrf = csrfToken
     sessionTransitionCount += 1
     clearSession()
-    try {
-      await authClient.post('/api/auth/logout', null, { headers })
-    } finally {
-      sessionTransitionCount -= 1
-    }
+    return enqueueCookieWrite(async () => {
+      try {
+        await authClient.post('/api/auth/logout', null, {
+          headers: csrfHeaders(fallbackCsrf),
+        })
+      } finally {
+        sessionTransitionCount -= 1
+      }
+    })
   },
 
   async me() {
@@ -191,9 +211,20 @@ export const api = {
   },
 
   async changePassword(oldPassword, newPassword) {
-    const { data } = await client.post('/api/auth/change-password', { oldPassword, newPassword })
-    clearSession()
-    return data
+    sessionTransitionCount += 1
+    return enqueueCookieWrite(async () => {
+      try {
+        const { data } = await client.post(
+          '/api/auth/change-password',
+          { oldPassword, newPassword },
+          { _skipAuthRefresh: true }
+        )
+        clearSession()
+        return data
+      } finally {
+        sessionTransitionCount -= 1
+      }
+    })
   },
 
   async listDrivers() {
