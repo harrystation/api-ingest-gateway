@@ -1,11 +1,14 @@
 openapi: 3.0.3
 info:
   title: AI Ingest Gateway API
-  version: 0.7.0
+  version: 0.8.0
+  license:
+    name: Internal proprietary use only
+    url: https://github.com/harrystation/ai-ingest-gateway
   description: |
-    Step 7 contract for machine-token data execution, admin authentication, users, tokens, data sources and runtime management.
+    Step 8 release-acceptance contract for machine-token data execution, admin authentication, users, tokens, data sources and runtime management.
 
-    Implemented through Step 7:
+    Implemented through Step 8:
     - `POST /api/v1/data` JSON input plugin with INSERT, SELECT, UPDATE and DELETE
     - SELECT explicit columns, simple AND where, default/max limit, limit+1 truncation and bounded results
     - UPDATE/DELETE non-empty where, parameterized values/conditions and affected-row reliability
@@ -13,6 +16,7 @@ info:
     - Transaction policy, result-type conversion, `data_call_log` and legacy `/api/insert` adaptation
     - Step 6 bounded intake, fair global/per-source scheduling, queue timeout/memory budgets, execution budgets/cancellation and graceful drain
     - Step 7 settings center, data/legacy call-log queries, admin audit, retention cleanup runs and runtime status snapshot
+    - Step 8 adds no new business endpoints; it freezes unique operationIds and verifies the existing contract through real MySQL, browser, fault, concurrency and release acceptance
 
     Legacy compatibility:
     - `POST /api/insert`, `/api/admin/api-keys` and their numeric error contract remain available.
@@ -21,22 +25,36 @@ servers:
     description: Local gateway (server.port=3316)
 tags:
   - name: Auth
+    description: Login, refresh, logout, registration switch, current user and password change.
   - name: Users
+    description: ADMIN user management and the last-admin protection.
   - name: Tokens
+    description: Machine token lifecycle, table/operation grants, rotation and revocation.
   - name: InputPlugins
+    description: Installed JSON input plugin descriptors and supported operations.
   - name: Drivers
+    description: JDBC driver upload, lifecycle, reference counts and deletion.
   - name: DataSources
+    description: Data source CRUD, connection tests, table/column metadata and pool settings.
   - name: Legacy
+    description: Legacy /api/insert configuration and its numeric error compatibility contract.
   - name: DataAPI
+    description: Machine-token data execution through POST /api/v1/data.
   - name: Logs
+    description: New data_call_log and legacy ingest_log queries, safe details and retention.
   - name: Settings
+    description: Registered ADMIN settings snapshot, versioned updates and restart semantics.
   - name: Runtime
+    description: Instance-local data-plane settings, metrics, budgets and connection pools.
   - name: Audit
+    description: Safe ADMIN audit queries, transactional success entries and failure entries.
   - name: Cleanup
+    description: Manual and scheduled metadata retention runs and their history.
 
 paths:
   /api/auth/login:
     post:
+      operationId: postAuthLogin
       tags: [Auth]
       summary: Login with username and password
       security: []
@@ -69,6 +87,7 @@ paths:
 
   /api/auth/refresh:
     post:
+      operationId: postAuthRefresh
       tags: [Auth]
       summary: Rotate refresh token and issue a new access token
       description: Requires the refresh_token cookie, the csrf_token cookie and a matching X-CSRF-Token header. A consumed or revoked token fails; replaying a consumed token revokes the whole family.
@@ -95,6 +114,7 @@ paths:
 
   /api/auth/logout:
     post:
+      operationId: postAuthLogout
       tags: [Auth]
       summary: Revoke the current refresh token family and clear cookies
       parameters:
@@ -114,6 +134,7 @@ paths:
 
   /api/auth/register:
     post:
+      operationId: postAuthRegister
       tags: [Auth]
       summary: Self-registration (only when auth.registration.enabled=true)
       description: Body is limited to username and password. New users always receive role USER; role self-assignment is rejected.
@@ -140,6 +161,7 @@ paths:
 
   /api/auth/public-config:
     get:
+      operationId: getAuthPublicConfig
       tags: [Auth]
       summary: Public authentication configuration
       security: []
@@ -154,9 +176,12 @@ paths:
                 properties:
                   registrationEnabled:
                     type: boolean
+        '403':
+          $ref: '#/components/responses/Forbidden'
 
   /api/auth/me:
     get:
+      operationId: getAuthMe
       tags: [Auth]
       summary: Current authenticated user
       security:
@@ -173,6 +198,7 @@ paths:
 
   /api/auth/change-password:
     post:
+      operationId: postAuthChangePassword
       tags: [Auth]
       summary: Change own password
       description: Increments token_version and revokes all refresh tokens in the same transaction; the current access token becomes invalid.
@@ -198,6 +224,7 @@ paths:
 
   /api/admin/users:
     get:
+      operationId: getAdminUsers
       tags: [Users]
       summary: List users
       security:
@@ -216,6 +243,7 @@ paths:
         '403':
           $ref: '#/components/responses/Forbidden'
     post:
+      operationId: postAdminUsers
       tags: [Users]
       summary: Create user
       security:
@@ -242,6 +270,7 @@ paths:
     parameters:
       - $ref: '#/components/parameters/UserId'
     get:
+      operationId: getAdminUsersById
       tags: [Users]
       summary: Get user
       security:
@@ -256,6 +285,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
     put:
+      operationId: putAdminUsersById
       tags: [Users]
       summary: Change role or enabled state
       description: Disabling or changing role invalidates existing access tokens and revokes refresh tokens.
@@ -285,6 +315,7 @@ paths:
     parameters:
       - $ref: '#/components/parameters/UserId'
     post:
+      operationId: postAdminUsersByIdResetPassword
       tags: [Users]
       summary: Reset password
       description: Sets must_change_password, increments token_version and revokes refresh tokens.
@@ -310,6 +341,7 @@ paths:
 
   /api/admin/tokens:
     get:
+      operationId: getAdminTokens
       tags: [Tokens]
       summary: List machine tokens
       description: Returns metadata and token prefixes only; never plaintext or hashes.
@@ -329,6 +361,7 @@ paths:
         '403':
           $ref: '#/components/responses/Forbidden'
     post:
+      operationId: postAdminTokens
       tags: [Tokens]
       summary: Create machine token
       description: Plaintext token is returned once in the response. Allowed tables use exact structured identities; omitted catalog/schema normalize to null.
@@ -362,6 +395,7 @@ paths:
     parameters:
       - $ref: '#/components/parameters/TokenId'
     get:
+      operationId: getAdminTokensById
       tags: [Tokens]
       summary: Get machine token
       security:
@@ -376,6 +410,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
     put:
+      operationId: putAdminTokensById
       tags: [Tokens]
       summary: Update machine token configuration
       description: Revoked tokens cannot be modified or re-enabled. Full replacement semantics apply except enabled defaults to the existing value when omitted.
@@ -401,6 +436,7 @@ paths:
         '409':
           $ref: '#/components/responses/Conflict'
     delete:
+      operationId: deleteAdminTokensById
       tags: [Tokens]
       summary: Revoke machine token
       description: Revocation is permanent and retained in the record; it cannot be undone by enabling the token.
@@ -420,6 +456,7 @@ paths:
     parameters:
       - $ref: '#/components/parameters/TokenId'
     post:
+      operationId: postAdminTokensByIdRotate
       tags: [Tokens]
       summary: Rotate machine token
       description: Inserts a replacement token and revokes the old token in one transaction. Plaintext is returned once.
@@ -439,6 +476,7 @@ paths:
 
   /api/admin/input-plugins:
     get:
+      operationId: getAdminInputPlugins
       tags: [InputPlugins]
       summary: List installed input plugins
       security:
@@ -452,9 +490,14 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/InputPluginDescriptor'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
 
   /api/admin/jdbc-drivers:
     get:
+      operationId: getAdminJdbcDrivers
       tags: [Drivers]
       summary: List JDBC drivers
       security:
@@ -475,6 +518,7 @@ paths:
 
   /api/admin/jdbc-drivers/upload:
     post:
+      operationId: postAdminJdbcDriversUpload
       tags: [Drivers]
       summary: Upload a JDBC driver jar
       security:
@@ -521,6 +565,7 @@ paths:
     parameters:
       - $ref: '#/components/parameters/DriverId'
     get:
+      operationId: getAdminJdbcDriversById
       tags: [Drivers]
       summary: Get JDBC driver
       security:
@@ -535,6 +580,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
     put:
+      operationId: putAdminJdbcDriversById
       tags: [Drivers]
       summary: Update driver name or enabled state
       security:
@@ -555,6 +601,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
     delete:
+      operationId: deleteAdminJdbcDriversById
       tags: [Drivers]
       summary: Delete uploaded driver
       security:
@@ -571,6 +618,7 @@ paths:
 
   /api/admin/datasources:
     get:
+      operationId: getAdminDatasources
       tags: [DataSources]
       summary: List data sources
       security:
@@ -584,7 +632,12 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/DataSourceResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
     post:
+      operationId: postAdminDatasources
       tags: [DataSources]
       summary: Create data source
       security:
@@ -617,6 +670,7 @@ paths:
     parameters:
       - $ref: '#/components/parameters/DataSourceId'
     get:
+      operationId: getAdminDatasourcesById
       tags: [DataSources]
       summary: Get data source
       security:
@@ -631,6 +685,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
     put:
+      operationId: putAdminDatasourcesById
       tags: [DataSources]
       summary: Update data source
       description: Requires the current version; non-password null fields keep existing values. New pool publication is version-guarded and old pools drain after in-flight leases finish.
@@ -656,6 +711,7 @@ paths:
         '409':
           $ref: '#/components/responses/Conflict'
     delete:
+      operationId: deleteAdminDatasourcesById
       tags: [DataSources]
       summary: Delete data source
       security:
@@ -672,6 +728,7 @@ paths:
 
   /api/admin/datasources/test:
     post:
+      operationId: postAdminDatasourcesTest
       tags: [DataSources]
       summary: Test unsaved connection parameters
       security:
@@ -700,6 +757,7 @@ paths:
     parameters:
       - $ref: '#/components/parameters/DataSourceId'
     post:
+      operationId: postAdminDatasourcesByIdTest
       tags: [DataSources]
       summary: Test saved data source
       security:
@@ -732,6 +790,7 @@ paths:
         schema:
           type: string
     get:
+      operationId: getAdminDatasourcesByIdTables
       tags: [DataSources]
       summary: List real table metadata
       description: Schema/table search-pattern characters are escaped and results are exact-filtered to the requested catalog/schema.
@@ -770,6 +829,7 @@ paths:
         schema:
           type: string
     get:
+      operationId: getAdminDatasourcesByIdColumns
       tags: [DataSources]
       summary: List real column metadata for an exact table identity
       security:
@@ -792,6 +852,7 @@ paths:
 
   /api/admin/logs:
     get:
+      operationId: getAdminLogs
       tags: [Logs]
       summary: List legacy ingest call logs (compatibility array)
       description: Compatibility array endpoint for existing clients. Use GET /api/admin/logs/page for SQL pagination, time filters and requestId filters. Fields absent from old rows are returned as null, not fabricated.
@@ -838,9 +899,14 @@ paths:
                     createdAt:
                       type: string
                       format: date-time
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
 
   /api/admin/settings:
     get:
+      operationId: getAdminSettings
       tags: [Settings]
       summary: Get the settings snapshot
       description: |-
@@ -862,6 +928,7 @@ paths:
         '403':
           $ref: '#/components/responses/Forbidden'
     put:
+      operationId: putAdminSettings
       tags: [Settings]
       summary: Atomically update runtime settings
       description: |
@@ -902,6 +969,7 @@ paths:
 
   /api/admin/data-call-logs:
     get:
+      operationId: getAdminDataCallLogs
       tags: [Logs]
       summary: Paged machine-token data call logs
       description: SQL-paginated data_call_log rows without request or response bodies. Filters are from (inclusive), to (exclusive), dataSourceId, operation, status, requestId, traceId and tokenId. Accepted sort keys are id, createdAt, durationMs, queueWaitMs and executionMs. Default sort is createdAt desc. Safe fields only; missing fields are displayed as 未记录 by the UI, not invented.
@@ -965,6 +1033,7 @@ paths:
 
   /api/admin/data-runtime:
     get:
+      operationId: getAdminDataRuntime
       tags: [Runtime]
       summary: Snapshot data-plane runtime state (compatibility alias)
       description: Compatibility alias for /api/admin/runtime. Returns instance-local persisted/effective configuration, pending-restart flags, draining, metrics and target connection-pool counters. It contains no credentials, tokens or SQL.
@@ -984,6 +1053,7 @@ paths:
 
   /api/admin/audit-logs:
     get:
+      operationId: getAdminAuditLogs
       tags: [Audit]
       summary: Paged administrator audit logs
       description: SQL-paginated audit rows. Filters are from (inclusive), to (exclusive), actor, action, result, objectType and objectId. Accepted sort keys are id, createdAt. Default sort is createdAt desc. Summaries are deliberately safe; request bodies, passwords, raw tokens, SQL and exception text are never stored. Targeted operations use semantic actions (for example SETTINGS_UPDATE, USER_CREATE, TOKEN_CREATE); other mutating requests use a method/path action.
@@ -1041,6 +1111,7 @@ paths:
 
   /api/admin/cleanup-runs:
     get:
+      operationId: getAdminCleanupRuns
       tags: [Cleanup]
       summary: Paged retention cleanup runs
       description: SQL-paginated cleanup history. Filters are from (inclusive), to (exclusive), taskCode and status. Accepted sort keys are id, startedAt. Default sort is id desc.
@@ -1084,6 +1155,7 @@ paths:
         '403':
           $ref: '#/components/responses/Forbidden'
     post:
+      operationId: postAdminCleanupRuns
       tags: [Cleanup]
       summary: Run retention cleanup now
       description: |
@@ -1115,6 +1187,7 @@ paths:
 
   /api/admin/api-keys:
     get:
+      operationId: getAdminApiKeys
       tags: [Legacy]
       summary: List legacy API keys
       description: Compatibility endpoint for the old /api/insert flow. Prefer /api/admin/tokens for new integrations.
@@ -1129,7 +1202,12 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/LegacyApiKeyResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
     post:
+      operationId: postAdminApiKeys
       tags: [Legacy]
       summary: Create legacy API key
       security:
@@ -1147,6 +1225,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/LegacyApiKeyResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
 
   /api/admin/api-keys/{id}:
     parameters:
@@ -1157,6 +1241,7 @@ paths:
           type: integer
           format: int64
     put:
+      operationId: putAdminApiKeysById
       tags: [Legacy]
       summary: Update legacy API key
       security:
@@ -1174,7 +1259,16 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/LegacyApiKeyResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
     delete:
+      operationId: deleteAdminApiKeysById
       tags: [Legacy]
       summary: Delete legacy API key
       security:
@@ -1186,9 +1280,18 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/LegacyMessageResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
 
   /api/insert:
     post:
+      operationId: postInsert
       tags: [Legacy]
       summary: Legacy insert endpoint
       description: Keeps the existing X-API-Key and old numeric-code response formats.
@@ -1286,6 +1389,7 @@ paths:
 
   /api/v1/data:
     post:
+      operationId: postV1Data
       tags: [DataAPI]
       summary: 'Unified data API (Step 5 CRUD + Step 6 scheduling)'
       description: |
@@ -1346,6 +1450,7 @@ paths:
 
   /api/admin/users/page:
     get:
+      operationId: getAdminUsersPage
       tags: [Users]
       summary: Paged admin users
       description: SQL-paginated users. Filters are username (substring), role and enabled. Accepted sort keys are id, username, role, enabled. Default sort is id asc.
@@ -1392,6 +1497,7 @@ paths:
 
   /api/admin/jdbc-drivers/page:
     get:
+      operationId: getAdminJdbcDriversPage
       tags: [Drivers]
       summary: Paged JDBC drivers
       description: SQL-paginated drivers. Filters are code, name and enabled. Accepted sort keys are id, code, name, enabled. Default sort is id asc.
@@ -1437,6 +1543,7 @@ paths:
 
   /api/admin/datasources/page:
     get:
+      operationId: getAdminDatasourcesPage
       tags: [DataSources]
       summary: Paged data sources
       description: SQL-paginated data sources. Filters are name, driverId and enabled. Accepted sort keys are id, name, enabled. Default sort is id asc.
@@ -1483,6 +1590,7 @@ paths:
 
   /api/admin/tokens/page:
     get:
+      operationId: getAdminTokensPage
       tags: [Tokens]
       summary: Paged machine tokens
       description: SQL-paginated tokens. Filters are name, dataSourceId, enabled and revoked. Accepted sort keys are id, name, createdAt, updatedAt. Default sort is id desc. Raw token secrets are never returned by this query.
@@ -1533,6 +1641,7 @@ paths:
 
   /api/admin/api-keys/page:
     get:
+      operationId: getAdminApiKeysPage
       tags: [Legacy]
       summary: Paged legacy API keys
       description: SQL-paginated legacy API keys. Filters are name, dataSourceId and enabled. Accepted sort keys are id, name, enabled. Default sort is id desc. Raw API keys are never returned by this query.
@@ -1579,6 +1688,7 @@ paths:
 
   /api/admin/logs/page:
     get:
+      operationId: getAdminLogsPage
       tags: [Logs]
       summary: Paged legacy /api/insert call logs
       description: SQL-paginated ingest_log rows. Filters are from (inclusive), to (exclusive), apiKeyId, dataSourceId, status and requestId. Accepted sort keys are id, createdAt, durationMs. Default sort is createdAt desc. Error text is a safe message, not a stack trace or SQL.
@@ -1633,6 +1743,7 @@ paths:
 
   /api/admin/runtime:
     get:
+      operationId: getAdminRuntime
       tags: [Runtime]
       summary: Snapshot data-plane runtime state (primary path)
       description: Primary path for the instance-local runtime snapshot. /api/admin/data-runtime remains a compatibility alias. Contains persisted/effective settings, pending restart flags, draining, instance-local metrics and per-source pool counters; no credentials, tokens or SQL.
@@ -2832,6 +2943,7 @@ components:
 
     InsertResult:
       type: object
+      required: [operation, table]
       description: INSERT result. affectedRows is null when the driver reports SUCCESS_NO_INFO.
       properties:
         operation:
@@ -2852,6 +2964,7 @@ components:
 
     SelectResult:
       type: object
+      required: [operation, table]
       description: SELECT result. BIGINT and DECIMAL/NUMERIC values are serialized as strings.
       properties:
         operation:
@@ -2872,6 +2985,7 @@ components:
 
     MutationResult:
       type: object
+      required: [operation, table]
       description: UPDATE/DELETE result. Zero affected rows is still a successful response.
       properties:
         operation:

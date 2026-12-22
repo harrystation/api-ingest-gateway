@@ -1,0 +1,76 @@
+{
+  "startedAt": "2026-12-22T09:42:06.295Z",
+  "setup": {
+    "crossInstanceJwtStatus": 200,
+    "dataSourceId": "1",
+    "tokenId": "1",
+    "createdUserStatus": 200
+  },
+  "perInstanceLimits": {
+    "a": {
+      "globalActive": 1,
+      "sourceActive": {
+        "1": 1
+      },
+      "queueSize": 0
+    },
+    "b": {
+      "globalActive": 1,
+      "sourceActive": {
+        "1": 1
+      },
+      "queueSize": 0
+    },
+    "aRequest": {
+      "status": 200,
+      "code": "OK",
+      "latencyMs": 767
+    },
+    "bRequest": {
+      "status": 200,
+      "code": "OK",
+      "latencyMs": 713
+    }
+  },
+  "configCache": {
+    "original": 10,
+    "target": 7,
+    "aEffectiveBefore": "10",
+    "bEffectiveBefore": "10",
+    "aEffectiveAfter": "7",
+    "bEffectiveAfter": "10",
+    "bPersistedValueAfter": "7",
+    "bEffectiveValueAfter": "10",
+    "bPendingRestartAfter": false,
+    "note": "SystemConfigService caches per instance; a save on A does not invalidate B."
+  },
+  "cleanup": {
+    "statuses": [
+      200,
+      200
+    ],
+    "note": "Each instance has its own AtomicBoolean; no cross-instance cleanup lock."
+  },
+  "sharedDatabaseUniqueness": {
+    "username": "multi-uniq-1797932524675",
+    "statusA": 409,
+    "statusB": 200
+  },
+  "loginFailure": {
+    "username": "multi-login-1797932525070",
+    "failedStatusesOnA": [
+      401,
+      401,
+      401,
+      401,
+      401
+    ],
+    "correctOnA": 429,
+    "correctOnB": 200,
+    "note": "LoginFailureService counters are in-memory per instance."
+  },
+  "lastAdmin": {
+    "conclusion": "Uses AdminMembershipGuard SELECT ... FOR UPDATE on the shared system_config row; existing LastAdminConcurrencyTests exercises two concurrent service transactions against one shared database. Two full app instances were not separately run for this specific assertion."
+  },
+  "finishedAt": "2026-12-22T09:42:06.298Z"
+}

@@ -2,7 +2,9 @@
 
 Receives JSON data from an AI platform HTTP node and writes it to configured JDBC data sources.
 
-> 正在按 V1.1 蓝图分步重构。第 1-6 步已完成 review 及 review 修复；第 7 步后台与运行管理已实现，等待 review；第 8 步尚未开始。
+> 正在按 V1.1 蓝图分步重构。第 1-6 步已完成 review 及 review 修复；第 7 步已完成 review 并收录 review 修复；第 8 步集成、故障、性能与发布验收已完成，等待 review。**V1 默认推荐单实例部署。**
+
+第 7 步 review 修复见 [docs/STEP7_REVIEW_FIXES.md](docs/STEP7_REVIEW_FIXES.md)；第 8 步验收见 [docs/STEP8_ACCEPTANCE.md](docs/STEP8_ACCEPTANCE.md)，性能结果见 [docs/PERFORMANCE_REPORT.md](docs/PERFORMANCE_REPORT.md)，部署见 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)，备份恢复见 [docs/BACKUP_RESTORE.md](docs/BACKUP_RESTORE.md)，发布检查见 [docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md)。
 
 实施基线（V1.1，含 token 绑定输入插件、工作线程解析、两层并发和非事务写入策略）见 [docs/ARCHITECTURE_BLUEPRINT.md](docs/ARCHITECTURE_BLUEPRINT.md)；8 步实施节奏见 [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md)；第 1 步冻结接口见 [docs/API_CONTRACT.md](docs/API_CONTRACT.md)；管理员认证与 Token 接口见 [docs/openapi.yaml](docs/openapi.yaml)；第 2 步驱动/数据源管理接口见 [docs/DRIVER_DATASOURCE_API.md](docs/DRIVER_DATASOURCE_API.md)；真实 MySQL 迁移验证记录见 [docs/MYSQL_MIGRATION_VERIFICATION.md](docs/MYSQL_MIGRATION_VERIFICATION.md)，可重复执行脚本为 [scripts/verify-mysql-migration.ps1](scripts/verify-mysql-migration.ps1)；第 4 步交付记录见 [docs/STEP4_ACCEPTANCE.md](docs/STEP4_ACCEPTANCE.md)，review 修复见 [docs/STEP4_REVIEW_FIXES.md](docs/STEP4_REVIEW_FIXES.md)，第 5 步交付记录见 [docs/STEP5_ACCEPTANCE.md](docs/STEP5_ACCEPTANCE.md)，第 6 步交付记录见 [docs/STEP6_ACCEPTANCE.md](docs/STEP6_ACCEPTANCE.md)，第 6 步 review 修复见 [docs/STEP6_REVIEW_FIXES.md](docs/STEP6_REVIEW_FIXES.md)，第 7 步交付记录见 [docs/STEP7_ACCEPTANCE.md](docs/STEP7_ACCEPTANCE.md)。
 
@@ -19,7 +21,8 @@ AI 平台前置节点负责字段映射、取值和格式化；本服务不做�
 - 数据面配置快照、运行状态/指标接口；优雅停机和有界排队；真实 MySQL 锁等待/取消/死锁验证
 - 设置中心：版本化原子更新、硬上限/交叉校验、重启前/重启后语义校验、敏感键排除、操作审计
 - 机器 Token 数据调用日志、旧 INSERT 调用日志、管理审计日志、分批保留清理与清理记录
-- Vue 3 管理端：登录、注册、首次改密、数据源、驱动、访问 Token、旧 API Key、调用日志、用户、设置、运行状态、审计、清理记录
+- Vue 3 管理端：登录、注册、首次改密、数据源、驱动、访问 Token（创建/轮换/撤销及一次性明文）、旧 API Key、调用日志、用户、设置、运行状态、审计、清理记录
+- Step 8 验收：真实 MySQL HTTP 端到端、真实 Edge 浏览器、故障/并发/停机/备份恢复证据；没有新增业务接口。V1 不实现应用/成员授权、自助 Token、endpoint 模板或元数据缓存
 
 ## 写入接口
 
@@ -197,9 +200,10 @@ java -cp $h2 org.h2.tools.Shell ^
 - 第 5 步实现 JSON + 基础 CRUD；不支持分页、排序、聚合、JOIN、复杂 DSL 或字段级权限，这些属于后续计划或专门设计。
 - 第 6 步已实现统一接收/排队/执行调度、执行中取消、单源并发、接收/排队内存预算和优雅停机；元数据仍每次按真实 JDBC 元数据解析，缓存尚未接入。数据面限额只约束网关实际读取/保留的内容，不覆盖解析对象图或 JDBC 驱动内部预取。
 - 第 7 步已补设置中心、数据/旧接口调用日志、管理审计、清理任务与记录、用户页面和运行状态页面；数据面配置/状态现通过 ADMIN 接口提供。设置中心不保存密码/Token 等敏感配置，敏感值仍只从环境变量提供。设置中心展示持久化值、默认值、当前生效值和待重启状态；管理页面使用 SQL 分页。
-- 运行状态页每 5 秒轮询当前实例，离开即停止；指标不是集群聚合。真实 Edge 浏览器验收脚本见 `scripts/verify-step7-browser.ps1`，截图见 `docs/step7-screenshots/`。
-- 登录失败计数在当前单实例内存中，进程重启后清零；多实例部署需要共享存储方案。
+- 运行状态页每 5 秒轮询当前实例，离开即停止；指标不是集群聚合。真实 Edge 浏览器验收脚本见 `scripts/verify-step8-browser.ps1`，Step 8 截图见 `docs/step8-screenshots/`。
+- 登录失败计数在当前单实例内存中，进程重启后清零；多实例部署需要共享存储方案。V1 默认推荐单实例。
 - endpoint 模板 CRUD 尚未实现；机器 Token 当前直接配置数据源、插件、允许表和操作。
 - 元数据缓存尚未接入；`metadata.cache-ttl-seconds` 不在设置中心展示，当前也不驱动缓存。日志清理为每实例定时执行，不提供跨实例分布式调度锁；`cleanup_run` 历史按 365 天清理。
+- 配置缓存按实例隔离：实例 A 保存动态设置不会立即失效实例 B 的缓存；登录失败计数、清理互斥也按实例隔离。V1 不支持多实例配置传播和集群清理保证，不能把“两个进程启动成功”当作多实例部署验收通过。详见 [docs/STEP8_ACCEPTANCE.md](docs/STEP8_ACCEPTANCE.md)。
 - 管理审计记录管理端变更请求、操作者、结果、来源 IP 和 traceId，不记录请求体、查询串、Token 或密码；设置/用户/Token 的成功审计与业务同事务，数据源/驱动/清理在完成后 fallback 写入。认证失败沿用登录失败锁定/限速，不写入管理审计。完整异常只进入服务端诊断日志。
-- 生产元数据库计划切 MySQL；迁移脚本按 MySQL 兼容写法维护，真实 MySQL 验证见文档。
+- 生产元数据库使用 MySQL；H2 仅用于开发和自动化测试。真实 MySQL 验证、备份恢复和部署要求见对应文档。

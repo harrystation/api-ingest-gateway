@@ -1,0 +1,4 @@
+-------------------------------------------------------------------------------
+Test set: com.harrystation.ingest.data.MySqlCrudIT
+-------------------------------------------------------------------------------
+Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 8.916 s -- in com.harrystation.ingest.data.MySqlCrudIT

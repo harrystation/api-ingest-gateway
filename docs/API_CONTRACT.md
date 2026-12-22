@@ -345,3 +345,11 @@ DELETE 的 `operation` 为 `DELETE`。写操作为 0 行受影响时仍为成功
 - 每次开始固定 cutoff（run 开始时刻减保留期），不随执行时间漂移。每个任务有批次数和时间预算；预算耗尽时记录 `PARTIAL` 并停止追行。某批失败立即停止该任务，保留已完成删除计数，记录 `FAILED` 和安全错误类型；不得把部分完成标成 `SUCCESS`。定时/手动清理互斥，重叠触发返回 409 `CLEANUP_RUNNING`。
 - 启动时按 `cleanup.schedule` 注册定时任务（默认 UTC 02:30），该项重启生效。`GET /api/admin/cleanup-runs` 分页查询历史；`POST /api/admin/cleanup-runs` 立即执行同一流程并返回四个任务结果，成功后写 `CLEANUP_RUN` 审计。页面提供确认后的立即清理。
 - 首版互斥为单实例 `AtomicBoolean`，不提供跨实例分布式锁；多实例可能各自执行清理，按主键删除具备幂等性。清理记录历史本身也按 365 天清理。
+
+## 12. Step 8 契约核验
+
+- Step 8 没有新增业务接口，也不改变 V1.1 的请求/响应语义；它负责冻结契约证据和发布验收。
+- `docs/openapi.yaml` 版本更新为 `0.8.0`，所有操作补齐唯一、稳定的 `operationId`，补齐认证公共端点安全定义、错误响应、tag 描述、license 信息和响应体 `oneOf` 判别字段。Redocly 校验通过且无剩余警告。
+- 契约不是只做 YAML 解析：`Step8ContractTests` 通过真实 HTTP 栈核对 Cookie 属性、CSRF/Origin 拒绝、401/403 错误体、管理分页 envelope、旧数组接口、设置快照/版本/待重启语义、runtime 主路径与别名、分页上限；`DataSchedulingHttpTests` 等既有测试核对 429 与 `Retry-After`；真实 MySQL 的 `MySqlStep8IT` 核对管理登录/改密/刷新/退出、注册开关与 USER 权限、驱动上传、数据源测试、表列元数据、Token 创建/轮换/撤销、CRUD、跨表/跨 schema、InnoDB/MyISAM、旧 `/api/insert` 数值 code 与约束错误 400/409 以及调用日志。
+- 旧 `/api/insert` 的数值错误码和 HTTP 400 约束错误保持兼容；新 `/api/v1/data` 的约束冲突为 409，不能把两套错误语义混用。
+- OpenAPI 的 Cookie/CSRF/Retry-After 与真实接口一致性以自动化测试和浏览器验收为准；详细证据、命令、退出码和未验证项见 [docs/STEP8_ACCEPTANCE.md](STEP8_ACCEPTANCE.md)。

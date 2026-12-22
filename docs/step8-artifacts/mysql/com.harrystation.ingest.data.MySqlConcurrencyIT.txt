@@ -1,0 +1,4 @@
+-------------------------------------------------------------------------------
+Test set: com.harrystation.ingest.data.MySqlConcurrencyIT
+-------------------------------------------------------------------------------
+Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 8.845 s -- in com.harrystation.ingest.data.MySqlConcurrencyIT

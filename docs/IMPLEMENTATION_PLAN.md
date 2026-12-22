@@ -81,6 +81,8 @@ Step 2 管理接口：[docs/DRIVER_DATASOURCE_API.md](DRIVER_DATASOURCE_API.md)
 >
 > **第 4/5 步执行边界已落地**：`PhysicalTableResolver` 先按驱动元数据规则把 token 允许表和请求表解析到同一个真实物理对象，核对授权后使用该对象生成 SQL；排队期间不持有目标 JDBC 连接，工作线程在获准执行和排队后重查 token 状态、允许表/操作及数据源/插件绑定。
 
+> **Step 8 状态（集成、故障、性能与发布验收完成，待 review）**：先收录 Step 7 review 修复（驱动目录启动快照、配置缓存代次保护）到 `c2123c3`，随后执行 H2 全量、前端、OpenAPI、真实 MySQL 迁移/步骤 4-8、真实 Edge 浏览器、故障与并发、真实打包应用优雅停机、元数据/插件备份恢复、多实例边界和 30 分钟性能稳定性验收。新增 `MySqlStep8IT`（9 项真实 MySQL HTTP 端到端）、`Step8ContractTests`、`Step8FaultInjectionTests`、性能/停机/多实例/备份恢复脚本，以及 `STEP8_ACCEPTANCE.md`、`PERFORMANCE_REPORT.md`、`DEPLOYMENT.md`、`BACKUP_RESTORE.md`、`RELEASE_CHECKLIST.md`。没有新增业务范围或迁移；V1 推荐单实例，多实例的配置传播/清理/登录计数限制见 Step 8 验收。OpenAPI 已补齐唯一 `operationId` 并以零警告通过。不扩展到 V2 范围，未推送、部署或操作生产库。
+
 ## 后续非阻塞改进
 
 - `LegacyIngestExceptionHandler.safeFrameworkMessage` 目前仍使用框架 `ProblemDetail` 的 detail 文本；后续应按异常类型映射固定安全消息，避免框架异常携带用户输入。

@@ -1,0 +1,39 @@
+{
+  "since" : "2026-12-22T08:56:53.792Z",
+  "total" : 553,
+  "byStatus" : {
+    "SUCCESS" : 547,
+    "FAILED" : 6
+  },
+  "byOperation" : {
+    "UPDATE" : {
+      "SUCCESS" : 134,
+      "FAILED" : 6
+    },
+    "INSERT" : {
+      "SUCCESS" : 132
+    },
+    "SELECT" : {
+      "SUCCESS" : 151
+    },
+    "DELETE" : {
+      "SUCCESS" : 130
+    }
+  },
+  "queueWaitMs" : {
+    "count" : 553,
+    "min" : 0,
+    "p50" : 0,
+    "p95" : 1,
+    "p99" : 17,
+    "max" : 54
+  },
+  "executionMs" : {
+    "count" : 553,
+    "min" : 192,
+    "p50" : 333,
+    "p95" : 617,
+    "p99" : 10385,
+    "max" : 10962
+  }
+}

@@ -250,13 +250,17 @@ try {
     })
   }, { token: adminAccessToken, id: legacyKeyCreate.body.id })
 
-  // Token: create, one-time raw display, data-plane insert, revoke.
+  // Token: create with all operations, one-time display, INSERT, rotate,
+  // old-token rejection, CRUD with the rotated token, then revoke.
   await navigate('访问 Token', '访问 Token')
   await page.getByRole('button', { name: '创建 Token' }).click()
   const tokenDialog = dialogWithText('创建 Token')
   await field(tokenDialog, '名称').fill(tokenName)
   await tokenDialog.locator('.el-form-item').filter({ hasText: '数据源' }).locator('.el-select').click()
   await page.getByRole('option', { name: new RegExp(dataSourceName) }).first().click()
+  for (const operation of ['SELECT', 'UPDATE', 'DELETE']) {
+    await tokenDialog.locator('.el-checkbox').filter({ hasText: operation }).click()
+  }
   const allowedTableSelect = tokenDialog.locator('.el-form-item').filter({ hasText: '允许表' }).locator('.el-select')
   await allowedTableSelect.click()
   await page.getByRole('option', { name: /BROWSER_T/ }).first().waitFor()
@@ -293,6 +297,79 @@ try {
     return { status: response.status, body: await response.text() }
   }, { token: rawToken, requestId: dataApiRequestId })
   assert.equal(dataInsert.status, 200, dataInsert.body)
+
+  await tokenRow.getByRole('button', { name: '轮换' }).click()
+  await confirmMessageBox()
+  const rotatedDialog = dialogWithText('Token 已生成')
+  await rotatedDialog.waitFor()
+  const rotatedToken = await rotatedDialog.locator('input').first().inputValue()
+  assert.ok(rotatedToken)
+  assert.notEqual(rotatedToken, rawToken)
+  const storageAtRotated = await page.evaluate(() => JSON.stringify(localStorage))
+  assert.equal(storageAtRotated.includes(rotatedToken), false)
+  assert.equal(page.url().includes(rotatedToken), false)
+  await rotatedDialog.getByRole('button', { name: '关闭' }).click()
+  await rotatedDialog.waitFor({ state: 'hidden' })
+
+  const oldTokenResult = await page.evaluate(async ({ token }) => {
+    const response = await fetch('/api/v1/data', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        operation: 'SELECT',
+        table: 'BROWSER_T',
+        columns: ['ID'],
+        limit: 1,
+      }),
+    })
+    return response.status
+  }, { token: rawToken })
+  assert.equal(oldTokenResult, 401)
+
+  const crudRequestId = `browser-crud-${suffix}`
+  const crud = await page.evaluate(async ({ token, requestId }) => {
+    const results = []
+    const call = async (body) => {
+      const response = await fetch('/api/v1/data', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ requestId, ...body }),
+      })
+      results.push({ status: response.status, body: await response.text() })
+    }
+    await call({
+      operation: 'INSERT',
+      table: 'BROWSER_T',
+      rows: [{ ID: 3, CODE: 'rotated', NAME: 'v1' }],
+    })
+    await call({
+      operation: 'SELECT',
+      table: 'BROWSER_T',
+      columns: ['ID', 'CODE', 'NAME'],
+      limit: 10,
+    })
+    await call({
+      operation: 'UPDATE',
+      table: 'BROWSER_T',
+      values: { NAME: 'updated' },
+      where: [{ column: 'ID', op: 'eq', value: 1 }],
+    })
+    await call({
+      operation: 'DELETE',
+      table: 'BROWSER_T',
+      where: [{ column: 'ID', op: 'eq', value: 3 }],
+    })
+    return results
+  }, { token: rotatedToken, requestId: crudRequestId })
+  for (const result of crud) {
+    assert.equal(result.status, 200, result.body)
+  }
 
   await tokenRow.getByRole('button', { name: '撤销' }).click()
   await confirmMessageBox()
