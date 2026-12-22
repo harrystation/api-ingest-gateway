@@ -103,6 +103,21 @@ class LegacyInsertBaselineTests {
     }
 
     @Test
+    void legacyConstraintFailureRemains400AndRollsBack() throws Exception {
+        var initial = mockMvc.perform(post("/api/insert").header("X-API-Key", rawKey)
+            .contentType(MediaType.APPLICATION_JSON)
+            .content("{\"table\":\"LEGACY_BASELINE\",\"insert_data\":[{\"id\":99999,\"name\":\"a\"},{\"id\":99999,\"name\":\"b\"}]}"))
+            .andExpect(request().asyncStarted()).andReturn();
+        mockMvc.perform(asyncDispatch(initial)).andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.code").value(400));
+        try (var connection = DriverManager.getConnection(TARGET_URL, "sa", "");
+             var statement = connection.createStatement();
+             var result = statement.executeQuery("SELECT COUNT(*) FROM LEGACY_BASELINE")) {
+            result.next(); assertEquals(0, result.getInt(1));
+        }
+    }
+
+    @Test
     void legacyInsertObjectArrayStillWorks() throws Exception {
         String body = """
             {

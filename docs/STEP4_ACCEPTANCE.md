@@ -82,12 +82,13 @@ TOTAL tests=85 failures=0 errors=0 skipped=0
 新增/调整测试覆盖：
 
 - `DataApiTests`：机器 Token 单/多行 INSERT、真实元数据解析、跨 schema 物理授权、字段/必填/生成列/未知列校验、事务回滚、非事务策略、Token 作用域、严格解析、撤销/Content-Type/认证、`requestId` 校验、`data_call_log`。
-- `DataQueueTests`：排队后 Token 撤销和数据源绑定变化重查、队列满 429 与 `Retry-After`。
+- `DataQueueTests`：排队后 Token 撤销和数据源绑定变化重查、队列满 429 与 `Retry-After`、排队超时取消、受管连接 abort/驱逐。
 - `DataExecutionPoolTests`：有界队列容量拒绝。
 - `DataIntakeReaderTests`：请求体字节上限及 Content-Length 早拒绝。
-- `DataWriteTransactionTests`：提交结果不确定、约束错误回滚、非事务多行拒绝。
+- `DataWriteTransactionTests`：提交结果不确定、回滚失败后不恢复自动提交并 abort、约束错误回滚、非事务多行拒绝。
 - `InsertSqlWriterTests`：批量 `SUCCESS_NO_INFO` 不伪造计数、已知计数求和。
-- `LegacyInsertBaselineTests`：异步旧接口成功、混合字段集、缺少 API Key 的错误数值和 415 兼容。
+- `QueuedRequestGuardTests`、`TableTransactionSupportTests`：取消/完成与任务启动的原子竞争、MySQL 引擎判定。
+- `LegacyInsertBaselineTests`：异步旧接口成功、混合字段集、缺少 API Key 的错误数值、415 兼容和目标约束 400 兼容。
 - 既有 Step 1/2/3 测试继续通过，包括严格 DTO 解析、驱动/数据源生命周期、认证/Token/并发撤销测试。
 
 ### OpenAPI 检查
@@ -99,18 +100,35 @@ YAML_OK
 REFS=162 MISSING=0
 ```
 
+### 真实 MySQL 事务引擎验证（review 补验）
+
+使用隔离的 FineReport/RPA MySQL 测试库执行 opt-in IT（随机 `gateway_tx_review_*` 临时 schema，执行后删除，不读取或修改既有业务表）：
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-step4-mysql.ps1 `
+  -ConfigPath <隔离测试库JSON>
+```
+
+结果：
+
+```text
+Tests run: 1, Failures: 0, Errors: 0, Skipped: 0
+```
+
+覆盖真实 MySQL InnoDB 重复键事务全回滚、MyISAM 在 `REQUIRE_TRANSACTION` 下拒绝、显式非事务单行成功、非事务多行拒绝。首次执行暴露的是测试准备阶段复用 `setCatalog` 前 Statement 的问题，已修正测试；不涉及生产 SQL 路径。
+
 ### 未在本步重复执行的验证
 
 - 本步未新增或修改 Flyway 迁移；真实 MySQL 迁移/启动验证沿用 Step 2/3 记录，未重复执行临时 schema 验证。
-- 本步数据执行测试的目标库使用 H2 MySQL 模式；真实 MySQL 数据路径和故障注入验收留在 Step 8。
+- 常规自动化测试的目标库仍使用 H2 MySQL 模式；真实 MySQL 的完整 HTTP 数据路径、SQL 方言差异、连接池故障和故障注入验收留在 Step 8。真实 MySQL 事务引擎策略已由上述 opt-in IT 补验。
 
 ## 3. 已知限制 / 后续步骤
 
 - `POST /api/v1/data` 当前只实现 JSON + INSERT；完整 CRUD 在 Step 5。
 - 执行池当前只做任务数容量拒绝；排队超时、取消、单源并发限制、接收/排队内存预算、动态调整和优雅停机在 Step 6。
-- `DeferredResult` 没有额外的业务超时处理；客户端断开和任务启动的原子竞争在 Step 6 完成。
+- Review 修复已增加 HTTP 异步超时、错误和完成回调；未开始任务可原子取消并移出队列。已开始任务的取消/数据库终止以及独立排队期限仍在 Step 6 完善。
 - 元数据当前每次请求实时读取目标 JDBC 元数据，未接入 60 秒缓存；Step 6/7 再补缓存失效和变更处理。
 - 严格类型矩阵首版只覆盖 JSON/基础关系类型；二进制、LOB、复杂类型返回 422，后续按实际需求扩展。
-- 旧接口的旧类型转换和字段分组行为优先保留；其错误若来自新事务/目标错误映射，HTTP 状态和数值 code 仍原样返回，但具体状态可能比旧实现更细。
+- 旧接口的旧类型转换和字段分组行为优先保留；目标约束错误保留旧 400/数值 code；新接口仍使用 409。新引入的队列 429、超时和不确定结果单独返回，不伪装旧错误。
 - 管理端尚未提供 Step 4 数据执行页面或调用日志查询页面；第 7 步补齐。
 - 本步未推送远程仓库、未部署。

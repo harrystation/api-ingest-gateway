@@ -64,6 +64,7 @@ public class DataWriteTransaction {
 
     private <T> WriteOutcome<T> executeTransactional(Connection connection, WriteWork<T> work) {
         boolean transactionStarted = false;
+        boolean resolved = false;
         try {
             DatabaseMetaData metaData = connection.getMetaData();
             if (!metaData.supportsTransactions()) {
@@ -77,20 +78,21 @@ public class DataWriteTransaction {
             try {
                 value = work.run(connection);
             } catch (ApiException ex) {
-                rollbackQuietly(connection, ex);
+                resolved = rollback(connection, ex);
                 throw ex;
             } catch (SQLException ex) {
-                rollbackQuietly(connection, ex);
+                resolved = rollback(connection, ex);
                 throw JdbcErrors.targetError(ex);
             } catch (RuntimeException ex) {
-                rollbackQuietly(connection, ex);
+                resolved = rollback(connection, ex);
                 throw ex;
             } catch (Exception ex) {
-                rollbackQuietly(connection, ex);
+                resolved = rollback(connection, ex);
                 throw new ApiException(HttpStatus.INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", "写入失败");
             }
             try {
                 connection.commit();
+                resolved = true;
             } catch (SQLException ex) {
                 throw JdbcErrors.resultUncertain(ex);
             }
@@ -100,7 +102,9 @@ public class DataWriteTransaction {
         } catch (SQLException ex) {
             throw transactionUnsupported();
         } finally {
-            if (transactionStarted) {
+            if (transactionStarted && !resolved) {
+                try { connection.abort(Runnable::run); } catch (Exception ignored) { }
+            } else if (transactionStarted) {
                 try {
                     connection.setAutoCommit(true);
                 } catch (SQLException ignored) {
@@ -117,11 +121,13 @@ public class DataWriteTransaction {
             "目标数据库无法提供事务保证");
     }
 
-    private static void rollbackQuietly(Connection connection, Throwable failure) {
+    private static boolean rollback(Connection connection, Throwable failure) {
         try {
             connection.rollback();
+            return true;
         } catch (SQLException rollbackEx) {
             failure.addSuppressed(rollbackEx);
+            throw JdbcErrors.resultUncertain(rollbackEx);
         }
     }
 

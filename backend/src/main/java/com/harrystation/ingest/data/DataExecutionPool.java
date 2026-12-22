@@ -22,6 +22,7 @@ import org.springframework.stereotype.Component;
 public class DataExecutionPool {
 
     private final ThreadPoolExecutor executor;
+    private long asyncTimeoutMillis = 50_000L;
     private final int retryAfterSeconds;
     private final int maxConcurrency;
     private final int queueCapacity;
@@ -32,6 +33,7 @@ public class DataExecutionPool {
             configService.getInt(ConfigKeys.DATA_EXECUTION_MAX_CONCURRENCY, 10),
             configService.getInt(ConfigKeys.DATA_EXECUTION_QUEUE_CAPACITY, 100),
             configService.getInt(ConfigKeys.DATA_EXECUTION_RETRY_AFTER_SECONDS, 1));
+        asyncTimeoutMillis = Math.max(1, configService.getInt(ConfigKeys.SERVER_ASYNC_TIMEOUT_SECONDS, 50)) * 1000L;
     }
 
     DataExecutionPool(int maxConcurrency, int queueCapacity, int retryAfterSeconds) {
@@ -60,6 +62,10 @@ public class DataExecutionPool {
     public void execute(Runnable task) {
         executor.execute(task);
     }
+
+    public long asyncTimeoutMillis() { return asyncTimeoutMillis; }
+
+    public void remove(Runnable task) { executor.remove(task); }
 
     public int retryAfterSeconds() {
         return retryAfterSeconds;

@@ -127,6 +127,7 @@ public class DataProcessingService {
                     new TableIdentity(request.catalog(), request.schema(), request.table()),
                     "Token 未授权该表",
                     false);
+                TableTransactionSupport.require(connection, dataSource, table);
                 tableName = table.table();
                 ValidatedInsert validated = requestValidator.validateAndBind(request, table, dataSource);
                 inputRows = validated.rows().size();

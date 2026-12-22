@@ -437,7 +437,11 @@ public class DataSourceRegistry {
                         } catch (InvocationTargetException ex) {
                             throw ex.getTargetException();
                         } finally {
-                            releaseLease(pool);
+                            try {
+                                if ("abort".equals(name)) pool.pool.evictConnection(delegate);
+                            } finally {
+                                releaseLease(pool);
+                            }
                         }
                     }
                     return null;

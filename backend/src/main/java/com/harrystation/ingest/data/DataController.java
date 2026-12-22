@@ -60,9 +60,8 @@ public class DataController {
             traceId,
             enqueuedNanos);
         AtomicReference<String> requestIdRef = new AtomicReference<>();
-        DeferredResult<ResponseEntity<Object>> deferred = new DeferredResult<>();
-        try {
-            executionPool.execute(() -> {
+        DeferredResult<ResponseEntity<Object>> deferred = new DeferredResult<>(executionPool.asyncTimeoutMillis());
+        QueuedRequestGuard task = new QueuedRequestGuard(deferred, () -> {
                 MDC.put("traceId", traceId);
                 try {
                     OperationResults.InsertResult data = processingService.process(context, requestIdRef);
@@ -76,6 +75,18 @@ public class DataController {
                     MDC.remove("traceId");
                 }
             });
+        Runnable cancelQueued = () -> {
+            if (task.cancelBeforeStart()) executionPool.remove(task);
+        };
+        deferred.onTimeout(() -> {
+            cancelQueued.run();
+            deferred.setResult(DataResponses.error(new ApiException(HttpStatus.GATEWAY_TIMEOUT,
+                "TARGET_TIMEOUT", "请求超时；已开始的执行结果需核实，禁止盲目重试"), traceId, requestIdRef.get()));
+        });
+        deferred.onError(error -> cancelQueued.run());
+        deferred.onCompletion(cancelQueued);
+        try {
+            executionPool.execute(task);
         } catch (RejectedExecutionException ex) {
             throw queueFull();
         }

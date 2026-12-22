@@ -55,6 +55,10 @@ class DataQueueTests {
     @Autowired
     private ApiTokenService tokenService;
 
+    @Autowired
+    private com.harrystation.ingest.apikey.ApiKeyRepository legacyKeys;
+    @Autowired
+    private com.harrystation.ingest.datasource.DataSourceRegistry managedSources;
     @MockitoSpyBean
     private DataExecutionPool executionPool;
 
@@ -151,6 +155,65 @@ class DataQueueTests {
 
         assertTrue(executionPool.retryAfterSeconds() >= 1);
         assertEquals(0, rowCount(target));
+    }
+
+    @Test
+    void timedOutQueuedRequestCannotWriteAfterWorkerResumes() throws Exception {
+        Target target = newTarget();
+        CreatedToken token = createToken(createDataSource(target));
+        AtomicReference<Runnable> queued = new AtomicReference<>();
+        doAnswer(invocation -> { queued.set(invocation.getArgument(0)); return null; })
+            .when(executionPool).execute(any(Runnable.class));
+        MvcResult initial = mockMvc.perform(post("/api/v1/data")
+            .header("Authorization", "Bearer " + token.raw()).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"operation\":\"INSERT\",\"table\":\"AI_SCORE\",\"rows\":[{\"CODE\":\"late\",\"USER_ID\":1}]}"))
+            .andExpect(request().asyncStarted()).andReturn();
+        var async = (org.springframework.mock.web.MockAsyncContext) initial.getRequest().getAsyncContext();
+        for (var listener : async.getListeners()) listener.onTimeout(new jakarta.servlet.AsyncEvent(async));
+        queued.get().run();
+        mockMvc.perform(asyncDispatch(initial)).andExpect(status().isGatewayTimeout())
+            .andExpect(jsonPath("$.code").value("TARGET_TIMEOUT"));
+        assertEquals(0, rowCount(target));
+    }
+
+    @Test
+    void legacyTimedOutQueuedRequestCannotWriteAndKeepsNumericCode() throws Exception {
+        Target target = newTarget();
+        long source = createDataSource(target);
+        String raw = "ak_" + UUID.randomUUID();
+        legacyKeys.insert(new com.harrystation.ingest.apikey.ApiKeyRecord(null,
+            "timeout-"+UUID.randomUUID(),source,
+            com.harrystation.ingest.common.TokenUtil.sha256Hex(raw),raw.substring(0,12),
+            "AI_SCORE",true,null,null));
+        AtomicReference<Runnable> queued = new AtomicReference<>();
+        doAnswer(invocation -> { queued.set(invocation.getArgument(0)); return null; })
+            .when(executionPool).execute(any(Runnable.class));
+        MvcResult initial = mockMvc.perform(post("/api/insert").header("X-API-Key",raw)
+            .contentType(MediaType.APPLICATION_JSON)
+            .content("{\"table\":\"AI_SCORE\",\"insert_data\":{\"CODE\":\"late\",\"USER_ID\":1}}"))
+            .andExpect(request().asyncStarted()).andReturn();
+        var async=(org.springframework.mock.web.MockAsyncContext)initial.getRequest().getAsyncContext();
+        for(var listener:async.getListeners()) listener.onTimeout(new jakarta.servlet.AsyncEvent(async));
+        queued.get().run();
+        mockMvc.perform(asyncDispatch(initial)).andExpect(status().isGatewayTimeout())
+            .andExpect(jsonPath("$.code").value(504));
+        assertEquals(0,rowCount(target));
+    }
+
+    @Test
+    void abortedManagedConnectionIsEvictedWithoutCommittingWork() throws Exception {
+        Target target=newTarget(); long id=createDataSource(target);
+        Connection broken=managedSources.getConnection(id);
+        broken.setAutoCommit(false);
+        try(var statement=broken.createStatement()) {
+            statement.executeUpdate("INSERT INTO AI_SCORE(CODE,USER_ID) VALUES('uncommitted',1)");
+        }
+        broken.abort(Runnable::run);
+        broken.close();
+        try(var replacement=managedSources.getConnection(id);
+            var statement=replacement.createStatement();var rows=statement.executeQuery("SELECT COUNT(*) FROM AI_SCORE")) {
+            rows.next();assertEquals(0,rows.getInt(1));
+        }
     }
 
     private CreatedToken createToken(long dataSourceId) {

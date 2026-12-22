@@ -119,6 +119,7 @@ public class IngestService {
                     new TableIdentity(null, null, request.table()),
                     "API Key 无权写入表: " + request.table(),
                     true);
+                com.harrystation.ingest.data.TableTransactionSupport.require(connection, dataSource, table);
                 tableName = table.table();
                 DataWriteTransaction.WriteOutcome<JdbcInsertWriter.WriteResult> outcome = writeTransaction.execute(
                     connection,

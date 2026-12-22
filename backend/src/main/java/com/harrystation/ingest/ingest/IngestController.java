@@ -5,6 +5,7 @@ import com.harrystation.ingest.apikey.ApiKeyService;
 import com.harrystation.ingest.common.ApiException;
 import com.harrystation.ingest.common.TraceIdFilter;
 import com.harrystation.ingest.data.DataExecutionPool;
+import com.harrystation.ingest.data.QueuedRequestGuard;
 import com.harrystation.ingest.data.DataIntakeReader;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.concurrent.RejectedExecutionException;
@@ -52,9 +53,8 @@ public class IngestController {
         ApiKeyRecord apiKey = apiKeyService.authenticate(apiKeyHeader);
         byte[] body = intakeReader.read(request);
         String traceId = (String) request.getAttribute(TraceIdFilter.TRACE_ID_ATTRIBUTE);
-        DeferredResult<ResponseEntity<Object>> deferred = new DeferredResult<>();
-        try {
-            executionPool.execute(() -> {
+        DeferredResult<ResponseEntity<Object>> deferred = new DeferredResult<>(executionPool.asyncTimeoutMillis());
+        QueuedRequestGuard task = new QueuedRequestGuard(deferred, () -> {
                 MDC.put("traceId", traceId);
                 try {
                     InsertResponse response = ingestService.process(apiKey.id(), apiKey.dataSourceId(), body);
@@ -69,6 +69,18 @@ public class IngestController {
                     MDC.remove("traceId");
                 }
             });
+        Runnable cancelQueued = () -> {
+            if (task.cancelBeforeStart()) executionPool.remove(task);
+        };
+        deferred.onTimeout(() -> {
+            cancelQueued.run();
+            deferred.setResult(errorResponse(new ApiException(HttpStatus.GATEWAY_TIMEOUT,
+                "TARGET_TIMEOUT", "请求超时；已开始的执行结果需核实，禁止盲目重试")));
+        });
+        deferred.onError(error -> cancelQueued.run());
+        deferred.onCompletion(cancelQueued);
+        try {
+            executionPool.execute(task);
         } catch (RejectedExecutionException ex) {
             throw queueFull();
         }
@@ -100,12 +112,14 @@ public class IngestController {
     }
 
     private static ResponseEntity<Object> errorResponse(ApiException exception) {
-        ResponseEntity.BodyBuilder builder = ResponseEntity.status(exception.getStatus());
+        int status = "TARGET_CONSTRAINT_VIOLATION".equals(exception.getCode())
+            ? 400 : exception.getStatus().value();
+        ResponseEntity.BodyBuilder builder = ResponseEntity.status(status);
         if (exception.getRetryAfterSeconds() != null) {
             builder.header(HttpHeaders.RETRY_AFTER, exception.getRetryAfterSeconds().toString());
         }
         return builder.body(new LegacyIngestExceptionHandler.LegacyErrorResponse(
-            exception.getStatus().value(),
+            status,
             exception.getMessage()));
     }
 
