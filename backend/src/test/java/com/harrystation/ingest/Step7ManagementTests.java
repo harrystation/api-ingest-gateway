@@ -211,6 +211,42 @@ class Step7ManagementTests {
     }
 
     @Test
+    void settingsCenterRejectsCrossThatIsInvalidBeforeRestart() throws Exception {
+        AuthTestSupport.Session admin = admin();
+        int originalQueueTimeout = configService.getInt(ConfigKeys.DATA_EXECUTION_QUEUE_TIMEOUT_SECONDS, 30);
+        int originalBudget = configService.getInt(ConfigKeys.DATA_EXECUTION_BUDGET_SECONDS, 15);
+        int originalAsync = configService.getInt(ConfigKeys.SERVER_ASYNC_TIMEOUT_SECONDS, 50);
+        try {
+            configService.updateValues(
+                Map.of(
+                    ConfigKeys.DATA_EXECUTION_QUEUE_TIMEOUT_SECONDS, "30",
+                    ConfigKeys.DATA_EXECUTION_BUDGET_SECONDS, "15",
+                    ConfigKeys.SERVER_ASYNC_TIMEOUT_SECONDS, "50"),
+                "test");
+            mockMvc.perform(put("/api/admin/settings")
+                    .header("Authorization", admin.bearer())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(updateBody(
+                        ConfigKeys.SERVER_ASYNC_TIMEOUT_SECONDS, "100",
+                        setting(ConfigKeys.SERVER_ASYNC_TIMEOUT_SECONDS).version(),
+                        ConfigKeys.DATA_EXECUTION_BUDGET_SECONDS, "30",
+                        setting(ConfigKeys.DATA_EXECUTION_BUDGET_SECONDS).version())))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("VALIDATION_ERROR"));
+
+            assertEquals(50, configService.getInt(ConfigKeys.SERVER_ASYNC_TIMEOUT_SECONDS, 0));
+            assertEquals(15, configService.getInt(ConfigKeys.DATA_EXECUTION_BUDGET_SECONDS, 0));
+        } finally {
+            configService.updateValues(
+                Map.of(
+                    ConfigKeys.DATA_EXECUTION_QUEUE_TIMEOUT_SECONDS, Integer.toString(originalQueueTimeout),
+                    ConfigKeys.DATA_EXECUTION_BUDGET_SECONDS, Integer.toString(originalBudget),
+                    ConfigKeys.SERVER_ASYNC_TIMEOUT_SECONDS, Integer.toString(originalAsync)),
+                "test");
+        }
+    }
+
+    @Test
     void dataCallLogsQueryAndFiltersReturnSafeFields() throws Exception {
         AuthTestSupport.Session admin = admin();
         String requestId = "step7-log-" + UUID.randomUUID();

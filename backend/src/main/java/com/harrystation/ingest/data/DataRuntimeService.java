@@ -25,6 +25,11 @@ public class DataRuntimeService {
     private static final Logger log = LoggerFactory.getLogger(DataRuntimeService.class);
     private static final int RELOADABLE_HEADROOM_SECONDS = 5;
     private static final long MIB = 1024L * 1024L;
+    private static final java.util.Set<String> RESTART_ONLY = java.util.Set.of(
+        ConfigKeys.DATA_EXECUTION_QUEUE_CAPACITY,
+        ConfigKeys.DATA_EXECUTION_QUEUE_MEMORY_MB,
+        ConfigKeys.DATA_INTAKE_MEMORY_MB,
+        ConfigKeys.SERVER_ASYNC_TIMEOUT_SECONDS);
 
     private static final Map<String, Range> RANGES = new LinkedHashMap<>();
 
@@ -103,6 +108,7 @@ public class DataRuntimeService {
             throw new ApiException(HttpStatus.BAD_REQUEST, "设置项不能为空");
         }
         Map<String, Integer> current = currentValues();
+        Map<String, Integer> proposed = new LinkedHashMap<>(current);
         for (Map.Entry<String, String> entry : values.entrySet()) {
             Range range = RANGES.get(entry.getKey());
             if (range == null || entry.getValue() == null) {
@@ -126,9 +132,18 @@ public class DataRuntimeService {
                     "VALIDATION_ERROR",
                     entry.getKey() + " 范围为 " + range.min() + "-" + range.max());
             }
-            current.put(entry.getKey(), parsed);
+            proposed.put(entry.getKey(), parsed);
         }
-        validateCrossValues(current);
+        // Restart-only values keep their old effective value until process
+        // restart. A mixed save must therefore be valid both before restart
+        // (old restart-only values + new dynamic values) and after restart
+        // (all proposed values).
+        Map<String, Integer> beforeRestart = new LinkedHashMap<>(proposed);
+        for (String key : RESTART_ONLY) {
+            beforeRestart.put(key, current.get(key));
+        }
+        validateCrossValues(beforeRestart);
+        validateCrossValues(proposed);
     }
 
     private Map<String, Object> configuration() {
