@@ -10,6 +10,9 @@ import com.harrystation.ingest.apikey.ApiKeyRepository;
 import com.harrystation.ingest.common.TokenUtil;
 import com.harrystation.ingest.datasource.DataSourceRecord;
 import com.harrystation.ingest.datasource.DataSourceRepository;
+import com.harrystation.ingest.datasource.WritePolicy;
+import com.harrystation.ingest.driver.JdbcDriverRecord;
+import com.harrystation.ingest.driver.JdbcDriverRepository;
 import java.math.BigDecimal;
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -43,6 +46,9 @@ class LegacyInsertBaselineTests {
     @Autowired
     private ApiKeyRepository apiKeyRepository;
 
+    @Autowired
+    private JdbcDriverRepository driverRepository;
+
     private String rawKey;
 
     @BeforeEach
@@ -59,18 +65,25 @@ class LegacyInsertBaselineTests {
             statement.execute("DELETE FROM LEGACY_BASELINE");
         }
 
+        JdbcDriverRecord h2Driver = driverRepository.findByCode("h2")
+            .orElseThrow(() -> new IllegalStateException("H2 builtin driver is missing"));
         String dataSourceName = "legacy-baseline-" + UUID.randomUUID();
         long dataSourceId = dataSourceRepository.insert(new DataSourceRecord(
             null,
             dataSourceName,
             "h2",
-            null,
-            null,
-            null,
+            h2Driver.id(),
             TARGET_URL,
             "sa",
             "",
+            WritePolicy.REQUIRE_TRANSACTION,
+            5,
+            0,
+            5,
+            3000,
+            null,
             true,
+            0,
             null,
             null));
 

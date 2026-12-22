@@ -2,10 +2,8 @@ package com.harrystation.ingest.datasource;
 
 import com.harrystation.ingest.common.GeneratedKeys;
 import java.sql.PreparedStatement;
-import java.sql.ResultSet;
 import java.sql.Statement;
 import java.sql.Timestamp;
-import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -18,25 +16,33 @@ import org.springframework.stereotype.Repository;
 public class DataSourceRepository {
 
     private static final String SELECT_COLUMNS =
-        "SELECT id, name, db_type, host, port, db_name, jdbc_url, username, password_cipher, enabled, created_at, updated_at FROM data_source";
+        "SELECT id, name, db_type, driver_id, jdbc_url, username, password_cipher, write_policy, "
+            + "pool_max, pool_min, max_concurrency, connection_timeout_ms, timezone, enabled, version, "
+            + "created_at, updated_at FROM data_source";
 
     private static final RowMapper<DataSourceRecord> ROW_MAPPER = (rs, rowNum) -> {
-        int port = rs.getInt("port");
-        Integer nullablePort = rs.wasNull() ? null : port;
+        long driverId = rs.getLong("driver_id");
+        Long nullableDriverId = rs.wasNull() ? null : driverId;
+        Timestamp createdAt = rs.getTimestamp("created_at");
+        Timestamp updatedAt = rs.getTimestamp("updated_at");
         return new DataSourceRecord(
             rs.getLong("id"),
             rs.getString("name"),
             rs.getString("db_type"),
-            rs.getString("host"),
-            nullablePort,
-            rs.getString("db_name"),
+            nullableDriverId,
             rs.getString("jdbc_url"),
             rs.getString("username"),
             rs.getString("password_cipher"),
+            WritePolicy.valueOf(rs.getString("write_policy")),
+            rs.getInt("pool_max"),
+            rs.getInt("pool_min"),
+            rs.getInt("max_concurrency"),
+            rs.getInt("connection_timeout_ms"),
+            rs.getString("timezone"),
             rs.getBoolean("enabled"),
-            toInstant(rs.getTimestamp("created_at")),
-            toInstant(rs.getTimestamp("updated_at"))
-        );
+            rs.getLong("version"),
+            createdAt == null ? null : createdAt.toInstant(),
+            updatedAt == null ? null : updatedAt.toInstant());
     };
 
     private final JdbcTemplate jdbcTemplate;
@@ -46,55 +52,107 @@ public class DataSourceRepository {
     }
 
     public List<DataSourceRecord> findAll() {
-        return jdbcTemplate.query(SELECT_COLUMNS + " ORDER BY id", ROW_MAPPER);
+        return jdbcTemplate.query(SELECT_COLUMNS + " ORDER BY name, id", ROW_MAPPER);
     }
 
     public Optional<DataSourceRecord> findById(long id) {
-        return jdbcTemplate.query(SELECT_COLUMNS + " WHERE id = ?", ROW_MAPPER, id).stream().findFirst();
+        return jdbcTemplate.query(SELECT_COLUMNS + " WHERE id = ?", ROW_MAPPER, id)
+            .stream()
+            .findFirst();
+    }
+
+    public List<DataSourceRecord> findByDriverId(long driverId) {
+        return jdbcTemplate.query(SELECT_COLUMNS + " WHERE driver_id = ? ORDER BY id", ROW_MAPPER, driverId);
+    }
+
+    public long countByDriverId(long driverId) {
+        Long count = jdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM data_source WHERE driver_id = ?",
+            Long.class,
+            driverId);
+        return count == null ? 0 : count;
+    }
+
+    public long countApiTokenRefs(long id) {
+        Long count = jdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM api_token WHERE data_source_id = ?",
+            Long.class,
+            id);
+        return count == null ? 0 : count;
+    }
+
+    public long countEndpointTemplateRefs(long id) {
+        Long count = jdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM endpoint_template WHERE data_source_id = ?",
+            Long.class,
+            id);
+        return count == null ? 0 : count;
+    }
+
+    public long countLegacyApiKeyRefs(long id) {
+        Long count = jdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM api_key WHERE data_source_id = ?",
+            Long.class,
+            id);
+        return count == null ? 0 : count;
     }
 
     public long insert(DataSourceRecord record) {
         KeyHolder keyHolder = new GeneratedKeyHolder();
         jdbcTemplate.update(connection -> {
             PreparedStatement ps = connection.prepareStatement(
-                "INSERT INTO data_source (name, db_type, host, port, db_name, jdbc_url, username, password_cipher, enabled, updated_at) "
-                    + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)",
+                "INSERT INTO data_source (name, db_type, host, port, db_name, jdbc_url, username, "
+                    + "password_cipher, enabled, updated_at, driver_id, write_policy, version, pool_max, "
+                    + "pool_min, max_concurrency, connection_timeout_ms, timezone) "
+                    + "VALUES (?, ?, NULL, NULL, NULL, ?, ?, ?, ?, CURRENT_TIMESTAMP, ?, ?, ?, ?, ?, ?, ?, ?)",
                 Statement.RETURN_GENERATED_KEYS);
             ps.setString(1, record.name());
             ps.setString(2, record.dbType());
-            ps.setObject(3, record.host());
-            ps.setObject(4, record.port());
-            ps.setObject(5, record.dbName());
-            ps.setObject(6, record.jdbcUrl());
-            ps.setObject(7, record.username());
-            ps.setString(8, record.passwordCipher() == null ? "" : record.passwordCipher());
-            ps.setBoolean(9, record.enabled());
+            ps.setString(3, record.jdbcUrl());
+            ps.setString(4, record.username());
+            ps.setString(5, record.passwordCipher() == null ? "" : record.passwordCipher());
+            ps.setBoolean(6, record.enabled());
+            if (record.driverId() == null) {
+                ps.setNull(7, java.sql.Types.BIGINT);
+            } else {
+                ps.setLong(7, record.driverId());
+            }
+            ps.setString(8, record.writePolicy().name());
+            ps.setLong(9, record.version());
+            ps.setInt(10, record.poolMax());
+            ps.setInt(11, record.poolMin());
+            ps.setInt(12, record.maxConcurrency());
+            ps.setInt(13, record.connectionTimeoutMs());
+            ps.setString(14, record.timezone());
             return ps;
         }, keyHolder);
         return GeneratedKeys.requireLongId(keyHolder);
     }
 
-    public void update(DataSourceRecord record) {
-        jdbcTemplate.update(
-            "UPDATE data_source SET name = ?, db_type = ?, host = ?, port = ?, db_name = ?, jdbc_url = ?, "
-                + "username = ?, password_cipher = ?, enabled = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+    public int update(DataSourceRecord record, long expectedVersion) {
+        return jdbcTemplate.update(
+            "UPDATE data_source SET name = ?, db_type = ?, driver_id = ?, jdbc_url = ?, username = ?, "
+                + "password_cipher = ?, write_policy = ?, pool_max = ?, pool_min = ?, max_concurrency = ?, "
+                + "connection_timeout_ms = ?, timezone = ?, enabled = ?, version = version + 1, "
+                + "updated_at = CURRENT_TIMESTAMP WHERE id = ? AND version = ?",
             record.name(),
             record.dbType(),
-            record.host(),
-            record.port(),
-            record.dbName(),
+            record.driverId(),
             record.jdbcUrl(),
             record.username(),
             record.passwordCipher() == null ? "" : record.passwordCipher(),
+            record.writePolicy().name(),
+            record.poolMax(),
+            record.poolMin(),
+            record.maxConcurrency(),
+            record.connectionTimeoutMs(),
+            record.timezone(),
             record.enabled(),
-            record.id());
+            record.id(),
+            expectedVersion);
     }
 
     public int deleteById(long id) {
         return jdbcTemplate.update("DELETE FROM data_source WHERE id = ?", id);
-    }
-
-    private static Instant toInstant(Timestamp timestamp) {
-        return timestamp == null ? null : timestamp.toInstant();
     }
 }

@@ -6,14 +6,22 @@ public record DataSourceRecord(
     Long id,
     String name,
     String dbType,
-    String host,
-    Integer port,
-    String dbName,
+    Long driverId,
     String jdbcUrl,
     String username,
     String passwordCipher,
+    WritePolicy writePolicy,
+    int poolMax,
+    int poolMin,
+    int maxConcurrency,
+    int connectionTimeoutMs,
+    String timezone,
     boolean enabled,
+    long version,
     Instant createdAt,
     Instant updatedAt
 ) {
+    public boolean hasPassword() {
+        return passwordCipher != null && !passwordCipher.isBlank();
+    }
 }

@@ -2,7 +2,17 @@ package com.harrystation.ingest.datasource;
 
 import com.harrystation.ingest.common.ApiException;
 import com.harrystation.ingest.common.CryptoService;
+import com.harrystation.ingest.config.ConfigKeys;
+import com.harrystation.ingest.config.SystemConfigService;
+import com.harrystation.ingest.driver.JdbcDriverRecord;
+import com.harrystation.ingest.driver.JdbcDriverRepository;
+import com.harrystation.ingest.metadata.ColumnListResponse;
+import com.harrystation.ingest.metadata.MetadataService;
+import com.harrystation.ingest.metadata.TableListResponse;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
@@ -12,113 +22,293 @@ public class DataSourceService {
     private final DataSourceRepository repository;
     private final DataSourceRegistry registry;
     private final CryptoService cryptoService;
+    private final JdbcDriverRepository driverRepository;
+    private final SystemConfigService configService;
+    private final MetadataService metadataService;
 
-    public DataSourceService(DataSourceRepository repository, DataSourceRegistry registry, CryptoService cryptoService) {
+    public DataSourceService(
+        DataSourceRepository repository,
+        DataSourceRegistry registry,
+        CryptoService cryptoService,
+        JdbcDriverRepository driverRepository,
+        SystemConfigService configService,
+        MetadataService metadataService
+    ) {
         this.repository = repository;
         this.registry = registry;
         this.cryptoService = cryptoService;
+        this.driverRepository = driverRepository;
+        this.configService = configService;
+        this.metadataService = metadataService;
     }
 
     public List<DataSourceResponse> list() {
-        return repository.findAll().stream().map(DataSourceResponse::from).toList();
+        Map<Long, String> driverNames = new HashMap<>();
+        for (JdbcDriverRecord driver : driverRepository.findAll()) {
+            driverNames.put(driver.id(), driver.name());
+        }
+        return repository.findAll().stream()
+            .map(record -> DataSourceResponse.from(
+                record,
+                record.driverId() == null ? null : driverNames.get(record.driverId())))
+            .toList();
     }
 
     public DataSourceResponse get(long id) {
-        return DataSourceResponse.from(findById(id));
+        return toResponse(findById(id));
     }
 
     public DataSourceResponse create(DataSourceRequest request) {
-        DataSourceRecord record = buildRecord(null, request);
-        long id = repository.insert(record);
+        if (request == null) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "请求体不能为空");
+        }
+        DataSourceRecord record = build(null, request);
+        long id;
+        try {
+            id = repository.insert(record);
+        } catch (DataIntegrityViolationException ex) {
+            throw new ApiException(HttpStatus.CONFLICT, "ALREADY_EXISTS", "数据源名称已存在");
+        }
         return get(id);
     }
 
     public DataSourceResponse update(long id, DataSourceRequest request) {
         DataSourceRecord existing = findById(id);
-        DataSourceRecord record = buildRecord(existing, request);
-        repository.update(record);
+        if (request == null || request.version() == null) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "更新数据源必须提供 version");
+        }
+        if (existing.version() != request.version()) {
+            throw new ApiException(HttpStatus.CONFLICT, "VERSION_CONFLICT", "数据源已被其他操作修改，请刷新后重试");
+        }
+        DataSourceRecord record = build(existing, request);
+        int updated;
+        try {
+            updated = repository.update(record, request.version());
+        } catch (DataIntegrityViolationException ex) {
+            throw new ApiException(HttpStatus.CONFLICT, "ALREADY_EXISTS", "数据源名称已存在");
+        }
+        if (updated == 0) {
+            throw new ApiException(HttpStatus.CONFLICT, "VERSION_CONFLICT", "数据源已被其他操作修改，请刷新后重试");
+        }
         registry.evict(id);
         return get(id);
     }
 
     public void delete(long id) {
-        findById(id);
-        if (repository.deleteById(id) == 0) {
-            throw new ApiException(HttpStatus.NOT_FOUND, "数据源不存在");
+        DataSourceRecord existing = findById(id);
+        long tokens = repository.countApiTokenRefs(id);
+        long templates = repository.countEndpointTemplateRefs(id);
+        long legacyKeys = repository.countLegacyApiKeyRefs(id);
+        if (tokens > 0 || templates > 0 || legacyKeys > 0) {
+            throw new ApiException(
+                HttpStatus.CONFLICT,
+                "DATASOURCE_IN_USE",
+                "数据源仍被 token、endpoint 模板或旧 API Key 引用",
+                null,
+                null,
+                null,
+                Map.of(
+                    "apiTokens", tokens,
+                    "endpointTemplates", templates,
+                    "legacyApiKeys", legacyKeys));
         }
         registry.evict(id);
-    }
-
-    public String testConnection(TestConnectionRequest request) {
-        DataSourceRecord existing = request.id() == null ? null : findById(request.id());
-        String dbTypeValue = request.dbType() != null
-            ? request.dbType()
-            : (existing == null ? null : existing.dbType());
-        DbType type = DbType.from(dbTypeValue);
-        String host = request.host() != null ? request.host() : (existing == null ? null : existing.host());
-        Integer port = request.port() != null ? request.port() : (existing == null ? null : existing.port());
-        String dbName = request.dbName() != null ? request.dbName() : (existing == null ? null : existing.dbName());
-        String jdbcUrl = request.jdbcUrl() != null ? request.jdbcUrl() : (existing == null ? null : existing.jdbcUrl());
-        String username = request.username() != null ? request.username() : (existing == null ? null : existing.username());
-        String password;
-        if (request.password() != null && !request.password().isEmpty()) {
-            password = request.password();
-        } else {
-            password = existing == null ? "" : cryptoService.decrypt(existing.passwordCipher());
+        if (repository.deleteById(id) == 0) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "NOT_FOUND", "数据源不存在");
         }
-        String resolvedJdbcUrl = type.resolveJdbcUrl(host, port, dbName, jdbcUrl);
-        String databaseInfo = registry.testConnection(type, resolvedJdbcUrl, username, password);
-        return "连接成功: " + databaseInfo;
     }
 
-    public List<String> listTables(long id) {
+    public ConnectionTestResponse testUnsaved(TestConnectionRequest request) {
+        if (request == null || request.driverId() == null) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "请选择驱动");
+        }
+        String jdbcUrl = requireText(request.jdbcUrl(), "JDBC URL 不能为空", 1000);
+        JdbcDriverRecord driver = requireEnabledDriver(request.driverId());
+        int timeout = validateTimeout(request.connectionTimeoutMs());
+        DataSourceRecord transientRecord = new DataSourceRecord(
+            null,
+            "connection-test",
+            driver.code(),
+            driver.id(),
+            jdbcUrl,
+            trimToNull(request.username()),
+            request.password() == null ? "" : cryptoService.encrypt(request.password()),
+            WritePolicy.REQUIRE_TRANSACTION,
+            1,
+            0,
+            1,
+            timeout,
+            null,
+            true,
+            0,
+            null,
+            null);
+        return ConnectionTestResponse.from(registry.testConnection(transientRecord));
+    }
+
+    public ConnectionTestResponse testSaved(long id) {
+        return ConnectionTestResponse.from(registry.testConnection(findById(id)));
+    }
+
+    public TableListResponse listTables(long id, String catalog, String schema) {
         findById(id);
-        return registry.listTables(id);
+        return metadataService.listTables(id, catalog, schema);
     }
 
-    private DataSourceRecord findById(long id) {
-        return repository.findById(id)
-            .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "数据源不存在"));
+    public ColumnListResponse listColumns(long id, String catalog, String schema, String table) {
+        findById(id);
+        return metadataService.listColumns(id, catalog, schema, table);
     }
 
-    private DataSourceRecord buildRecord(DataSourceRecord existing, DataSourceRequest request) {
-        if (request.name() == null || request.name().isBlank()) {
-            throw new ApiException(HttpStatus.BAD_REQUEST, "数据源名称不能为空");
-        }
-        DbType type = DbType.from(request.dbType());
-        String host = trimToNull(request.host());
-        String dbName = trimToNull(request.dbName());
-        String username = trimToNull(request.username());
-        String jdbcUrlInput = request.jdbcUrl();
-        String resolvedJdbcUrl = type.resolveJdbcUrl(host, request.port(), dbName, jdbcUrlInput);
+    private DataSourceRecord build(DataSourceRecord existing, DataSourceRequest request) {
+        JdbcDriverRecord driver = requireEnabledDriver(
+            request.driverId() != null ? request.driverId() : (existing == null ? null : existing.driverId()));
+
+        String name = requireText(
+            request.name() != null ? request.name() : (existing == null ? null : existing.name()),
+            "数据源名称不能为空",
+            128);
+        String jdbcUrl = requireText(
+            request.jdbcUrl() != null ? request.jdbcUrl() : (existing == null ? null : existing.jdbcUrl()),
+            "JDBC URL 不能为空",
+            1000);
+
+        String username = request.username() != null
+            ? trimToNull(request.username())
+            : (existing == null ? null : existing.username());
 
         String passwordCipher;
-        if (request.password() != null && !request.password().isEmpty()) {
-            passwordCipher = cryptoService.encrypt(request.password());
-        } else if (existing != null) {
-            passwordCipher = existing.passwordCipher();
+        if (existing == null) {
+            passwordCipher = request.password() == null ? "" : cryptoService.encrypt(request.password());
         } else {
-            passwordCipher = "";
+            PasswordAction action = request.passwordAction() == null ? PasswordAction.KEEP : request.passwordAction();
+            if (action == PasswordAction.REPLACE) {
+                if (request.password() == null) {
+                    throw new ApiException(
+                        HttpStatus.BAD_REQUEST,
+                        "VALIDATION_ERROR",
+                        "passwordAction=REPLACE 时必须提供 password");
+                }
+                passwordCipher = cryptoService.encrypt(request.password());
+            } else {
+                if (request.password() != null) {
+                    throw new ApiException(
+                        HttpStatus.BAD_REQUEST,
+                        "VALIDATION_ERROR",
+                        "passwordAction=KEEP 时不能同时提供 password");
+                }
+                passwordCipher = existing.passwordCipher();
+            }
         }
 
+        WritePolicy writePolicy = request.writePolicy() != null
+            ? request.writePolicy()
+            : (existing == null ? WritePolicy.REQUIRE_TRANSACTION : existing.writePolicy());
+        int poolMax = request.poolMax() != null
+            ? request.poolMax()
+            : (existing == null
+                ? configService.getInt(ConfigKeys.DATASOURCE_POOL_MAX, 5)
+                : existing.poolMax());
+        int poolMin = request.poolMin() != null
+            ? request.poolMin()
+            : (existing == null
+                ? configService.getInt(ConfigKeys.DATASOURCE_POOL_MIN, 0)
+                : existing.poolMin());
+        int maxConcurrency = request.maxConcurrency() != null
+            ? request.maxConcurrency()
+            : (existing == null
+                ? configService.getInt(ConfigKeys.DATASOURCE_DEFAULT_CONCURRENCY, 5)
+                : existing.maxConcurrency());
+        int connectionTimeoutMs = validateTimeout(
+            request.connectionTimeoutMs() != null
+                ? request.connectionTimeoutMs()
+                : (existing == null ? 3000 : existing.connectionTimeoutMs()));
+        if (poolMax < 1 || poolMax > 100) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "poolMax 范围为 1-100");
+        }
+        if (poolMin < 0 || poolMin > poolMax) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "poolMin 范围为 0-poolMax");
+        }
+        if (maxConcurrency < 1 || maxConcurrency > poolMax) {
+            throw new ApiException(
+                HttpStatus.BAD_REQUEST,
+                "VALIDATION_ERROR",
+                "maxConcurrency 范围为 1-poolMax");
+        }
+        String timezone = request.timezone() != null
+            ? trimToNull(request.timezone())
+            : (existing == null ? null : existing.timezone());
+        if (timezone != null && timezone.length() > 64) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "时区不能超过 64 个字符");
+        }
         boolean enabled = request.enabled() != null
             ? request.enabled()
             : (existing == null || existing.enabled());
 
         return new DataSourceRecord(
             existing == null ? null : existing.id(),
-            request.name().trim(),
-            type.code(),
-            host,
-            request.port(),
-            dbName,
-            resolvedJdbcUrl,
+            name,
+            driver.code(),
+            driver.id(),
+            jdbcUrl,
             username,
-            passwordCipher == null ? "" : passwordCipher,
+            passwordCipher,
+            writePolicy,
+            poolMax,
+            poolMin,
+            maxConcurrency,
+            connectionTimeoutMs,
+            timezone,
             enabled,
+            existing == null ? 0 : existing.version(),
             existing == null ? null : existing.createdAt(),
-            existing == null ? null : existing.updatedAt()
-        );
+            existing == null ? null : existing.updatedAt());
+    }
+
+    private DataSourceResponse toResponse(DataSourceRecord record) {
+        String driverName = record.driverId() == null
+            ? null
+            : driverRepository.findById(record.driverId()).map(JdbcDriverRecord::name).orElse(null);
+        return DataSourceResponse.from(record, driverName);
+    }
+
+    private DataSourceRecord findById(long id) {
+        return repository.findById(id)
+            .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "NOT_FOUND", "数据源不存在"));
+    }
+
+    private JdbcDriverRecord requireEnabledDriver(Long driverId) {
+        if (driverId == null) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "请选择驱动");
+        }
+        JdbcDriverRecord driver = driverRepository.findById(driverId)
+            .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "NOT_FOUND", "驱动不存在"));
+        if (!driver.enabled()) {
+            throw new ApiException(HttpStatus.UNPROCESSABLE_ENTITY, "DRIVER_DISABLED", "驱动已停用");
+        }
+        return driver;
+    }
+
+    private static int validateTimeout(Integer timeoutMs) {
+        int value = timeoutMs == null ? 3000 : timeoutMs;
+        if (value < 500 || value > 60000) {
+            throw new ApiException(
+                HttpStatus.BAD_REQUEST,
+                "VALIDATION_ERROR",
+                "connectionTimeoutMs 范围为 500-60000");
+        }
+        return value;
+    }
+
+    private static String requireText(String raw, String message, int maxLength) {
+        String value = raw == null ? "" : raw.trim();
+        if (value.isEmpty()) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", message);
+        }
+        if (value.length() > maxLength) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "字段长度超过上限");
+        }
+        return value;
     }
 
     private static String trimToNull(String value) {

@@ -1,5 +1,7 @@
 package com.harrystation.ingest.datasource;
 
+import com.harrystation.ingest.metadata.ColumnListResponse;
+import com.harrystation.ingest.metadata.TableListResponse;
 import jakarta.validation.Valid;
 import java.util.List;
 import java.util.Map;
@@ -10,6 +12,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
@@ -27,29 +30,56 @@ public class DataSourceController {
         return service.list();
     }
 
+    @GetMapping("/{id}")
+    public DataSourceResponse get(@PathVariable long id) {
+        return service.get(id);
+    }
+
     @PostMapping
     public DataSourceResponse create(@Valid @RequestBody DataSourceRequest request) {
         return service.create(request);
     }
 
     @PutMapping("/{id}")
-    public DataSourceResponse update(@PathVariable long id, @Valid @RequestBody DataSourceRequest request) {
+    public DataSourceResponse update(
+        @PathVariable long id,
+        @Valid @RequestBody DataSourceRequest request
+    ) {
         return service.update(id, request);
     }
 
     @DeleteMapping("/{id}")
     public Map<String, Object> delete(@PathVariable long id) {
         service.delete(id);
-        return Map.of("code", 0, "message", "已删除");
+        return Map.of("message", "已删除");
     }
 
     @PostMapping("/test")
-    public Map<String, Object> test(@RequestBody TestConnectionRequest request) {
-        return Map.of("code", 0, "message", service.testConnection(request));
+    public ConnectionTestResponse test(@RequestBody TestConnectionRequest request) {
+        return service.testUnsaved(request);
+    }
+
+    @PostMapping("/{id}/test")
+    public ConnectionTestResponse testSaved(@PathVariable long id) {
+        return service.testSaved(id);
     }
 
     @GetMapping("/{id}/tables")
-    public Map<String, Object> tables(@PathVariable long id) {
-        return Map.of("tables", service.listTables(id));
+    public TableListResponse tables(
+        @PathVariable long id,
+        @RequestParam(required = false) String catalog,
+        @RequestParam(required = false) String schema
+    ) {
+        return service.listTables(id, catalog, schema);
+    }
+
+    @GetMapping("/{id}/columns")
+    public ColumnListResponse columns(
+        @PathVariable long id,
+        @RequestParam(required = false) String catalog,
+        @RequestParam(required = false) String schema,
+        @RequestParam String table
+    ) {
+        return service.listColumns(id, catalog, schema, table);
     }
 }

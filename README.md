@@ -4,7 +4,7 @@ Receives JSON data from an AI platform HTTP node and writes it to configured JDB
 
 > 正在按 V1.1 蓝图重构：后端认证已切换为 Spring 拦截器 + JWT，V2 元数据库迁移已加入；旧 Session 管理页面正在迁移到 token 登录和新接口，文档与页面随后更新。
 
-实施基线（V1.1，含 token 绑定输入插件、工作线程解析、两层并发和非事务写入策略）见 [docs/ARCHITECTURE_BLUEPRINT.md](docs/ARCHITECTURE_BLUEPRINT.md)；8 步实施节奏见 [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md)；第 1 步冻结接口见 [docs/API_CONTRACT.md](docs/API_CONTRACT.md)。
+实施基线（V1.1，含 token 绑定输入插件、工作线程解析、两层并发和非事务写入策略）见 [docs/ARCHITECTURE_BLUEPRINT.md](docs/ARCHITECTURE_BLUEPRINT.md)；8 步实施节奏见 [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md)；第 1 步冻结接口见 [docs/API_CONTRACT.md](docs/API_CONTRACT.md)；第 2 步驱动/数据源管理接口见 [docs/DRIVER_DATASOURCE_API.md](docs/DRIVER_DATASOURCE_API.md)。
 
 AI 平台前置节点负责字段映射、取值和格式化；本服务不做字段映射，只负责校验、转换和参数化 INSERT。
 
@@ -55,12 +55,12 @@ Content-Type: application/json
 
 ## 管理端
 
-启动后端后直接访问 `http://127.0.0.1:8999/`。
+启动后端后直接访问 `http://127.0.0.1:3316/`。
 
 本地默认管理员：
 
 - 用户名：`admin`
-- 密码：`admin123`
+- 密码：`admin`
 
 默认值只用于开发。生产环境请通过环境变量覆盖：
 
@@ -99,7 +99,7 @@ Content-Type: application/json
 
 ## 本地运行
 
-后端使用 H2 文件元数据库，默认位置 `backend/data/ingest-meta.mv.db`，服务端口 `8999`。
+后端使用 H2 文件元数据库，默认位置 `backend/data/ingest-meta.mv.db`，服务端口 `3316`。
 
 在 IDEA 中打开项目根目录，等待 Maven 导入，运行 `AiIngestGatewayApplication`；或者在终端执行：
 
@@ -108,7 +108,7 @@ cd backend
 .\mvnw.cmd spring-boot:run
 ```
 
-前端已经构建进 `backend/src/main/resources/static`，后端启动后可直接访问 `http://127.0.0.1:8999/`。
+前端已经构建进 `backend/src/main/resources/static`，后端启动后可直接访问 `http://127.0.0.1:3316/`。
 
 前端开发模式（需要 Node.js / pnpm）：
 
@@ -118,7 +118,7 @@ pnpm install
 pnpm dev
 ```
 
-Vite 开发服务器会把 `/api` 代理到 `http://127.0.0.1:8999`。重新构建前端：
+Vite 开发服务器会把 `/api` 代理到 `http://127.0.0.1:3316`。重新构建前端：
 
 ```powershell
 pnpm build

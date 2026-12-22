@@ -2,7 +2,8 @@
 
 状态：Step 1 冻结。后续实现（Step 2–8）以此为准；如必须修改，先记录契约变更再改代码。  
 架构基线：[docs/ARCHITECTURE_BLUEPRINT.md](ARCHITECTURE_BLUEPRINT.md)  
-DTO 代码目录：`backend/src/main/java/com/harrystation/ingest/data/dto/`
+DTO 代码目录：`backend/src/main/java/com/harrystation/ingest/data/dto/`  
+Step 2 驱动/数据源管理接口：[docs/DRIVER_DATASOURCE_API.md](DRIVER_DATASOURCE_API.md)
 
 ## 1. 通用约定
 

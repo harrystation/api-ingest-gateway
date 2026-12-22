@@ -3,34 +3,44 @@ package com.harrystation.ingest.datasource;
 import java.time.Instant;
 
 public record DataSourceResponse(
-    Long id,
+    String id,
     String name,
-    String dbType,
-    String host,
-    Integer port,
-    String dbName,
+    String driverId,
+    String driverCode,
+    String driverName,
     String jdbcUrl,
     String username,
-    boolean enabled,
     boolean hasPassword,
+    WritePolicy writePolicy,
+    int poolMax,
+    int poolMin,
+    int maxConcurrency,
+    int connectionTimeoutMs,
+    String timezone,
+    boolean enabled,
+    long version,
     Instant createdAt,
     Instant updatedAt
 ) {
-
-    public static DataSourceResponse from(DataSourceRecord record) {
+    public static DataSourceResponse from(DataSourceRecord record, String driverName) {
         return new DataSourceResponse(
-            record.id(),
+            record.id() == null ? null : Long.toString(record.id()),
             record.name(),
+            record.driverId() == null ? null : Long.toString(record.driverId()),
             record.dbType(),
-            record.host(),
-            record.port(),
-            record.dbName(),
+            driverName,
             record.jdbcUrl(),
             record.username(),
+            record.hasPassword(),
+            record.writePolicy(),
+            record.poolMax(),
+            record.poolMin(),
+            record.maxConcurrency(),
+            record.connectionTimeoutMs(),
+            record.timezone(),
             record.enabled(),
-            record.passwordCipher() != null && !record.passwordCipher().isBlank(),
+            record.version(),
             record.createdAt(),
-            record.updatedAt()
-        );
+            record.updatedAt());
     }
 }

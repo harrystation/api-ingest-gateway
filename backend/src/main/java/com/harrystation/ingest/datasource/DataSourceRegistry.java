@@ -2,16 +2,18 @@ package com.harrystation.ingest.datasource;
 
 import com.harrystation.ingest.common.ApiException;
 import com.harrystation.ingest.common.CryptoService;
+import com.harrystation.ingest.common.JdbcErrors;
+import com.harrystation.ingest.driver.DriverInstanceDataSource;
+import com.harrystation.ingest.driver.JdbcDriverRegistry;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import jakarta.annotation.PreDestroy;
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
-import java.sql.ResultSet;
+import java.sql.Driver;
 import java.sql.SQLException;
-import java.util.ArrayList;
-import java.util.List;
-import java.util.TreeSet;
+import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
@@ -19,119 +21,128 @@ import org.springframework.stereotype.Component;
 @Component
 public class DataSourceRegistry {
 
-    private static final String[] TABLE_TYPES = {"TABLE", "BASE TABLE", "VIEW"};
-    private static final int MAX_TABLE_MESSAGE_LENGTH = 300;
+    private record PoolHolder(HikariDataSource pool, long driverId, long version) {
+    }
 
     private final DataSourceRepository repository;
     private final CryptoService cryptoService;
-    private final ConcurrentHashMap<Long, HikariDataSource> pools = new ConcurrentHashMap<>();
+    private final JdbcDriverRegistry driverRegistry;
+    private final Map<Long, PoolHolder> pools = new ConcurrentHashMap<>();
 
-    public DataSourceRegistry(DataSourceRepository repository, CryptoService cryptoService) {
+    public DataSourceRegistry(
+        DataSourceRepository repository,
+        CryptoService cryptoService,
+        JdbcDriverRegistry driverRegistry
+    ) {
         this.repository = repository;
         this.cryptoService = cryptoService;
+        this.driverRegistry = driverRegistry;
     }
 
     public Connection getConnection(long id) throws SQLException {
-        return pools.computeIfAbsent(id, this::createPool).getConnection();
+        DataSourceRecord record = repository.findById(id)
+            .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "NOT_FOUND", "数据源不存在"));
+        if (!record.enabled()) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "DATASOURCE_DISABLED", "数据源已停用");
+        }
+        PoolHolder holder = pools.compute(id, (key, existing) -> {
+            if (existing != null
+                && existing.version() == record.version()
+                && existing.driverId() == (record.driverId() == null ? -1 : record.driverId())) {
+                return existing;
+            }
+            if (existing != null) {
+                existing.pool().close();
+            }
+            HikariDataSource pool = createPool(record);
+            return new PoolHolder(pool, record.driverId() == null ? -1 : record.driverId(), record.version());
+        });
+        return holder.pool().getConnection();
+    }
+
+    public ConnectionTestResult testConnection(DataSourceRecord record) {
+        HikariConfig config = new HikariConfig();
+        config.setDataSource(buildDriverDataSource(record));
+        config.setMaximumPoolSize(1);
+        config.setMinimumIdle(0);
+        config.setConnectionTimeout(record.connectionTimeoutMs());
+        config.setValidationTimeout(validationTimeout(record.connectionTimeoutMs()));
+        config.setInitializationFailTimeout(-1);
+        config.setPoolName("ingest-test-" + UUID.randomUUID());
+        HikariDataSource pool = null;
+        try {
+            pool = new HikariDataSource(config);
+            try (Connection connection = pool.getConnection()) {
+                DatabaseMetaData metaData = connection.getMetaData();
+                return new ConnectionTestResult(
+                    metaData.getDatabaseProductName(),
+                    metaData.getDatabaseProductVersion());
+            }
+        } catch (ApiException ex) {
+            throw ex;
+        } catch (SQLException | RuntimeException ex) {
+            throw JdbcErrors.connectionFailed(ex);
+        } finally {
+            if (pool != null) {
+                pool.close();
+            }
+        }
     }
 
     public void evict(long id) {
-        HikariDataSource pool = pools.remove(id);
-        if (pool != null) {
-            pool.close();
+        PoolHolder holder = pools.remove(id);
+        if (holder != null) {
+            holder.pool().close();
         }
+    }
+
+    public void evictByDriver(long driverId) {
+        pools.entrySet().removeIf(entry -> {
+            if (entry.getValue().driverId() != driverId) {
+                return false;
+            }
+            entry.getValue().pool().close();
+            return true;
+        });
+    }
+
+    public boolean hasPool(long id) {
+        return pools.containsKey(id);
     }
 
     @PreDestroy
     public void closeAll() {
-        for (HikariDataSource pool : pools.values()) {
-            pool.close();
+        for (PoolHolder holder : pools.values()) {
+            holder.pool().close();
         }
         pools.clear();
     }
 
-    public String testConnection(DbType type, String jdbcUrl, String username, String password) {
+    private HikariDataSource createPool(DataSourceRecord record) {
         HikariConfig config = new HikariConfig();
-        config.setJdbcUrl(jdbcUrl);
-        config.setDriverClassName(type.driverClassName());
-        if (username != null) {
-            config.setUsername(username);
-        }
-        config.setPassword(password == null ? "" : password);
-        config.setMaximumPoolSize(1);
-        config.setMinimumIdle(0);
-        config.setConnectionTimeout(5_000);
-        config.setValidationTimeout(3_000);
-        config.setInitializationFailTimeout(5_000);
-        config.setPoolName("ingest-test-" + type.code());
-        try (HikariDataSource ds = new HikariDataSource(config);
-             Connection connection = ds.getConnection()) {
-            DatabaseMetaData metaData = connection.getMetaData();
-            return metaData.getDatabaseProductName() + " " + metaData.getDatabaseProductVersion();
-        } catch (Exception ex) {
-            throw new ApiException(HttpStatus.BAD_REQUEST, "连接失败: " + rootMessage(ex));
-        }
-    }
-
-    public List<String> listTables(long id) {
-        try (Connection connection = getConnection(id)) {
-            String catalog = connection.getCatalog();
-            String schema = null;
-            try {
-                schema = connection.getSchema();
-            } catch (SQLException ignored) {
-                // Some drivers do not support getSchema().
-            }
-            TreeSet<String> tables = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
-            try (ResultSet rs = connection.getMetaData().getTables(catalog, schema, "%", TABLE_TYPES)) {
-                while (rs.next()) {
-                    String table = rs.getString("TABLE_NAME");
-                    if (table != null && !table.isBlank()) {
-                        tables.add(table);
-                    }
-                }
-            }
-            return new ArrayList<>(tables);
-        } catch (SQLException ex) {
-            throw new ApiException(HttpStatus.BAD_REQUEST, "读取表清单失败: " + rootMessage(ex));
-        }
-    }
-
-    private HikariDataSource createPool(long id) {
-        DataSourceRecord record = repository.findById(id)
-            .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "数据源不存在"));
-        if (!record.enabled()) {
-            throw new ApiException(HttpStatus.FORBIDDEN, "数据源已停用");
-        }
-        DbType type = DbType.from(record.dbType());
-        String jdbcUrl = type.resolveJdbcUrl(record.host(), record.port(), record.dbName(), record.jdbcUrl());
-        HikariConfig config = new HikariConfig();
-        config.setJdbcUrl(jdbcUrl);
-        config.setDriverClassName(type.driverClassName());
-        if (record.username() != null) {
-            config.setUsername(record.username());
-        }
-        config.setPassword(cryptoService.decrypt(record.passwordCipher()));
-        config.setMaximumPoolSize(5);
-        config.setMinimumIdle(0);
-        config.setConnectionTimeout(5_000);
-        config.setValidationTimeout(3_000);
+        config.setDataSource(buildDriverDataSource(record));
+        config.setMaximumPoolSize(record.poolMax());
+        config.setMinimumIdle(record.poolMin());
+        config.setConnectionTimeout(record.connectionTimeoutMs());
+        config.setValidationTimeout(validationTimeout(record.connectionTimeoutMs()));
         config.setInitializationFailTimeout(-1);
-        config.setPoolName("ingest-ds-" + id);
+        config.setPoolName("ingest-ds-" + record.id());
         return new HikariDataSource(config);
     }
 
-    private static String rootMessage(Throwable throwable) {
-        Throwable current = throwable;
-        while (current.getCause() != null && current.getCause() != current) {
-            current = current.getCause();
+    private DriverInstanceDataSource buildDriverDataSource(DataSourceRecord record) {
+        if (record.driverId() == null) {
+            throw new ApiException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "DRIVER_NOT_CONFIGURED",
+                "数据源未绑定 JDBC 驱动");
         }
-        String message = current.getMessage();
-        if (message == null || message.isBlank()) {
-            message = current.getClass().getSimpleName();
-        }
-        return message.length() > MAX_TABLE_MESSAGE_LENGTH
-            ? message.substring(0, MAX_TABLE_MESSAGE_LENGTH)
-            : message;
+        Driver driver = driverRegistry.getDriver(record.driverId());
+        String password = cryptoService.decrypt(record.passwordCipher());
+        return new DriverInstanceDataSource(driver, record.jdbcUrl(), record.username(), password);
+    }
+
+    private static long validationTimeout(int connectionTimeoutMs) {
+        return Math.max(250, Math.min(3000, connectionTimeoutMs - 500L));
     }
 }

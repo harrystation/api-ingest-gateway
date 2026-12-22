@@ -2,14 +2,15 @@
 
 状态：按用户指定的 8 步节奏执行；**每一步提交一次，完成一步后停下等待 review，不提前做后续步骤**。  
 实施基线：[docs/ARCHITECTURE_BLUEPRINT.md](ARCHITECTURE_BLUEPRINT.md)  
-接口契约：[docs/API_CONTRACT.md](API_CONTRACT.md)
+接口契约：[docs/API_CONTRACT.md](API_CONTRACT.md)  
+Step 2 管理接口：[docs/DRIVER_DATASOURCE_API.md](DRIVER_DATASOURCE_API.md)
 
 ## 进度
 
 | 步骤 | 内容 | 状态 |
 |---|---|---|
-| 1 | 基线与契约 | 补充修复完成，待 review |
-| 2 | 驱动与数据源 | 未开始 |
+| 1 | 基线与契约 | 已完成（已 review） |
+| 2 | 驱动与数据源 | 实现完成，待 review |
 | 3 | 登录与 token | 未开始 |
 | 4 | JSON + INSERT 最小链路 | 未开始 |
 | 5 | 完整 CRUD | 未开始 |

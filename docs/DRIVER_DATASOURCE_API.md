@@ -1,0 +1,134 @@
+# 驱动与数据源管理 API（Step 2）
+
+状态：Step 2 实现契约；管理端 API 使用管理员 JWT（`Authorization: Bearer`）。  
+相关代码：`com.harrystation.ingest.driver`、`com.harrystation.ingest.datasource`、`com.harrystation.ingest.metadata`。
+
+## 1. JDBC 驱动
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/admin/jdbc-drivers` | 列表（内置 + 上传） |
+| GET | `/api/admin/jdbc-drivers/{id}` | 详情 |
+| POST | `/api/admin/jdbc-drivers/upload` | multipart 上传 jar |
+| PUT | `/api/admin/jdbc-drivers/{id}` | 修改 name / enabled |
+| DELETE | `/api/admin/jdbc-drivers/{id}` | 删除上传驱动；被引用或内置时拒绝 |
+
+上传 multipart 字段：
+
+| 字段 | 说明 |
+|---|---|
+| `file` | `.jar` 文件；大小受 `driver.upload.max-size-mb` 限制 |
+| `code` | 2-32 位小写字母开头，仅小写字母、数字、`_`、`-`；唯一 |
+| `name` | 显示名 |
+| `driverClass` | 实现 `java.sql.Driver` 的类名 |
+| `versionLabel` | 可选版本说明 |
+
+安全规则：
+
+- 上传并加载 JDBC jar 等价于让管理员侧执行任意 Java 代码；仅可信管理员可上传，系统不把上传校验当作安全沙箱。
+- 仅管理员可上传；文件写入 `app.storage.root` 下的受控目录，路径由 `storage.jdbc-dir` 配置；目录必须仍在 storage root 内。
+- 生成随机文件名存储，原始文件名只作为元数据并取 basename；不能通过文件名穿越目录。
+- 校验扩展名、实际字节大小、ZIP 结构以及 jar 中是否存在声明的 driverClass。
+- 每个版本使用独立 `DriverClassLoader`（JDK/Jakarta 类父优先，驱动类 jar 优先），不向全局 `DriverManager` 注册。
+- 删除被数据源引用的驱动返回 409 `DRIVER_IN_USE`；内置驱动不能删除（409 `BUILTIN_DRIVER`）。
+- 删除驱动前先驱逐使用它的连接池并关闭 classloader；然后删除元数据记录和受控文件。
+
+驱动响应字段：
+
+`id`, `code`, `name`, `driverClass`, `versionLabel`, `builtin`, `enabled`, `lifecycleStatus`, `jarFileName`, `jarSizeBytes`, `jarSha256`, `createdAt`, `updatedAt`。
+
+响应不返回服务器上的实际存储路径。
+
+## 2. 数据源
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/admin/datasources` | 列表 |
+| GET | `/api/admin/datasources/{id}` | 详情 |
+| POST | `/api/admin/datasources` | 创建 |
+| PUT | `/api/admin/datasources/{id}` | 更新（乐观锁） |
+| DELETE | `/api/admin/datasources/{id}` | 删除；被 token/模板/旧 key 引用时拒绝 |
+| POST | `/api/admin/datasources/test` | 测试未保存的连接参数 |
+| POST | `/api/admin/datasources/{id}/test` | 测试已保存的数据源 |
+| GET | `/api/admin/datasources/{id}/tables` | 列出真实表元数据；可选 `catalog`、`schema` 查询参数 |
+| GET | `/api/admin/datasources/{id}/columns` | 列出真实列元数据；必填 `table`，可选 `catalog`、`schema` |
+
+`DataSourceRequest` 字段：
+
+| 字段 | 说明 |
+|---|---|
+| `name` | 唯一名称；创建必填 |
+| `driverId` | 驱动 id；创建必填；必须存在且 enabled |
+| `jdbcUrl` | 完整 JDBC URL；创建必填 |
+| `username` | 数据库用户名 |
+| `password` | 明文密码；仅用于创建或 `passwordAction=REPLACE`，不存储、不返回 |
+| `passwordAction` | 更新时使用：`KEEP`（默认）或 `REPLACE`；`REPLACE` 需要提供 `password`；`KEEP` 同时带 `password` 返回 400 |
+| `version` | 更新必填；必须等于当前 version，成功后递增；冲突返回 409 `VERSION_CONFLICT` |
+| `writePolicy` | `REQUIRE_TRANSACTION`（默认）或 `ALLOW_NON_TRANSACTIONAL` |
+| `poolMax` / `poolMin` | Hikari 连接池范围；`poolMax` 1-100，`poolMin` 0-`poolMax`；为空取配置默认值/保留旧值 |
+| `maxConcurrency` | 单源并发上限，1-`poolMax` |
+| `connectionTimeoutMs` | 连接超时 500-60000 ms；默认 3000 |
+| `timezone` | 目标库时区，可选 |
+| `enabled` | 是否启用；默认 true |
+
+更新语义：
+
+- 非密码字段为 `null` 时保留现有值；`version` 不允许缺省。
+- 数据源更新成功后驱逐旧连接池，下一次使用新配置重建；创建/更新不自动执行连接测试，需显式调用 test 接口。
+- 密码使用 AES-GCM 加密存储；响应只返回 `hasPassword`，绝不返回明文或密文。
+- 数据源删除前检查 `api_token`、`endpoint_template`、旧 `api_key` 引用；有引用返回 409 `DATASOURCE_IN_USE` 和引用计数。
+- 数据源连接使用 HikariCP + 已加载的目标 `Driver` 实例；连接关闭在 try-with-resources 中完成，删除/停用/驱动变更会驱逐对应池。
+- 表/列元数据来自 `DatabaseMetaData`；表默认取连接当前 catalog/schema，可用查询参数覆盖；列返回真实类型、精度、可空、默认值、自增/生成列标记。
+
+数据源响应字段：
+
+`id`, `name`, `driverId`, `driverCode`, `driverName`, `jdbcUrl`, `username`, `hasPassword`, `writePolicy`, `poolMax`, `poolMin`, `maxConcurrency`, `connectionTimeoutMs`, `timezone`, `enabled`, `version`, `createdAt`, `updatedAt`。
+
+## 3. 元数据响应
+
+```json
+{
+  "tables": [
+    {"catalog": "STEP2_TARGET", "schema": "PUBLIC", "table": "STEP2_TEST", "type": "BASE TABLE"}
+  ],
+  "truncated": false
+}
+```
+
+```json
+{
+  "columns": [
+    {
+      "columnName": "NAME",
+      "typeName": "CHARACTER VARYING",
+      "sqlType": 12,
+      "columnSize": 100,
+      "decimalDigits": null,
+      "nullable": true,
+      "defaultValue": null,
+      "autoIncrement": false,
+      "generated": false,
+      "ordinalPosition": 2
+    }
+  ]
+}
+```
+
+## 4. Step 2 相关错误码
+
+| HTTP | code | 场景 |
+|---|---|---|
+| 400 | `VALIDATION_ERROR` | 字段/格式/配置范围错误，`KEEP` 同时带密码等 |
+| 400 | `INVALID_DRIVER_JAR` | 非 jar、ZIP 结构异常、jar 中无声明 driverClass |
+| 404 | `NOT_FOUND` | 驱动/数据源不存在 |
+| 409 | `ALREADY_EXISTS` | code/name 已存在 |
+| 409 | `DRIVER_IN_USE` / `DATASOURCE_IN_USE` | 被引用禁止删除 |
+| 409 | `BUILTIN_DRIVER` | 尝试删除内置驱动 |
+| 409 | `VERSION_CONFLICT` | 数据源乐观锁冲突 |
+| 413 | `PAYLOAD_TOO_LARGE` | 驱动 jar 超过上限 |
+| 422 | `DRIVER_DISABLED` / `DRIVER_LOAD_FAILED` / `DRIVER_NOT_CONFIGURED` | 驱动不可用 |
+| 422 | `CONNECTION_FAILED` | 连接测试/建池失败；带 SQLState/vendorCode |
+| 422 | `METADATA_READ_FAILED` | 读取真实表列元数据失败；带 SQLState/vendorCode |
+| 500 | `STORAGE_ERROR` / `STORAGE_CONFIG_ERROR` | 服务端驱动文件存储失败 |
+
+连接失败和元数据失败响应不包含 JDBC URL、密码、SQL 或驱动堆栈；详细诊断在服务端日志中。
