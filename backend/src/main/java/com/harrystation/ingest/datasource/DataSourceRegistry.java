@@ -7,6 +7,7 @@ import com.harrystation.ingest.driver.DriverInstanceDataSource;
 import com.harrystation.ingest.driver.JdbcDriverRegistry;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
+import com.zaxxer.hikari.HikariPoolMXBean;
 import jakarta.annotation.PreDestroy;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
@@ -14,12 +15,14 @@ import java.sql.Connection;
 import java.sql.DatabaseMetaData;
 import java.sql.Driver;
 import java.sql.SQLException;
+import java.sql.SQLTransientConnectionException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -30,6 +33,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
@@ -46,6 +50,7 @@ public class DataSourceRegistry {
     private final Map<Long, SourceState> sources = new ConcurrentHashMap<>();
     private final Set<ManagedPool> retiringPools = ConcurrentHashMap.newKeySet();
     private final Map<Long, ReentrantReadWriteLock> driverLocks = new ConcurrentHashMap<>();
+    private final AtomicBoolean closed = new AtomicBoolean();
     private final ExecutorService lifecycleExecutor = Executors.newSingleThreadExecutor(runnable -> {
         Thread thread = new Thread(runnable, "ingest-pool-lifecycle");
         thread.setDaemon(true);
@@ -137,6 +142,9 @@ public class DataSourceRegistry {
         try {
             connection = leasePool.pool.getConnection();
         } catch (SQLException | RuntimeException ex) {
+            if (isPoolAcquireTimeout(ex)) {
+                leasePool.acquireTimeouts.incrementAndGet();
+            }
             releaseLease(leasePool);
             throw ex;
         }
@@ -306,6 +314,28 @@ public class DataSourceRegistry {
         return retiringPools.size();
     }
 
+    public Map<Long, PoolMetrics> poolMetrics() {
+        Map<Long, PoolMetrics> result = new TreeMap<>();
+        for (Map.Entry<Long, SourceState> entry : sources.entrySet()) {
+            ManagedPool current = entry.getValue().current;
+            if (current == null) {
+                continue;
+            }
+            HikariPoolMXBean bean = current.pool.getHikariPoolMXBean();
+            result.put(
+                entry.getKey(),
+                new PoolMetrics(
+                    bean == null ? 0 : bean.getActiveConnections(),
+                    bean == null ? 0 : bean.getIdleConnections(),
+                    bean == null ? 0 : bean.getTotalConnections(),
+                    bean == null ? 0 : bean.getThreadsAwaitingConnection(),
+                    current.acquireTimeouts.get(),
+                    current.leases.get(),
+                    current.pool.getMaximumPoolSize()));
+        }
+        return result;
+    }
+
     long currentVersion(long id) {
         SourceState state = sources.get(id);
         return state == null ? -1L : state.latestVersion;
@@ -347,6 +377,9 @@ public class DataSourceRegistry {
 
     @PreDestroy
     public void closeAll() {
+        if (!closed.compareAndSet(false, true)) {
+            return;
+        }
         List<ManagedPool> toClose = new ArrayList<>();
         for (SourceState state : sources.values()) {
             ManagedPool current = state.current;
@@ -518,6 +551,26 @@ public class DataSourceRegistry {
         return Math.max(250, Math.min(3000, connectionTimeoutMs - 500L));
     }
 
+    private static boolean isPoolAcquireTimeout(Throwable throwable) {
+        if (!(throwable instanceof SQLTransientConnectionException sql)) {
+            return false;
+        }
+        String message = sql.getMessage();
+        return message != null
+            && message.toLowerCase(java.util.Locale.ROOT).contains("connection is not available");
+    }
+
+    public record PoolMetrics(
+        int activeConnections,
+        int idleConnections,
+        int totalConnections,
+        int threadsAwaitingConnection,
+        long acquireTimeouts,
+        int leases,
+        int poolMax
+    ) {
+    }
+
     public static final class PreparedPool {
         private final HikariDataSource pool;
         private final long driverId;
@@ -540,6 +593,7 @@ public class DataSourceRegistry {
         private final long driverId;
         private final long version;
         private final AtomicInteger leases = new AtomicInteger();
+        private final AtomicLong acquireTimeouts = new AtomicLong();
         private final AtomicBoolean closing = new AtomicBoolean(false);
         private final CompletableFuture<Void> drained = new CompletableFuture<>();
         private volatile boolean retiring;

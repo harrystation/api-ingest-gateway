@@ -1,6 +1,7 @@
 package com.harrystation.ingest.ingest;
 
 import com.harrystation.ingest.common.ApiException;
+import com.harrystation.ingest.data.DataExecutionControl;
 import com.harrystation.ingest.data.ResolvedTable;
 import com.harrystation.ingest.metadata.ColumnMetadata;
 import java.math.BigDecimal;
@@ -82,6 +83,7 @@ public class JdbcInsertWriter {
         if (rows == null || rows.isEmpty()) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "insert_data 不能为空");
         }
+        DataExecutionControl.ensureActiveIfCurrent();
         Map<String, ColumnMetadata> columns = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
         for (ColumnMetadata column : table.columns()) {
             columns.put(column.columnName(), column);
@@ -117,6 +119,11 @@ public class JdbcInsertWriter {
                 + String.join(", ", Collections.nCopies(columnNames.size(), "?")) + ")";
 
             try (PreparedStatement ps = connection.prepareStatement(sql)) {
+                DataExecutionControl.registerStatementIfCurrent(ps);
+                int timeoutSeconds = DataExecutionControl.effectiveStatementTimeoutSeconds(10);
+                if (timeoutSeconds > 0) {
+                    ps.setQueryTimeout(timeoutSeconds);
+                }
                 for (Map<String, JsonNode> row : groupRows) {
                     for (int i = 0; i < columnNames.size(); i++) {
                         String columnName = columnNames.get(i);
@@ -125,6 +132,7 @@ public class JdbcInsertWriter {
                     }
                     ps.addBatch();
                 }
+                DataExecutionControl.ensureActiveIfCurrent();
                 int[] updateCounts = ps.executeBatch();
                 boolean unknown = false;
                 int groupAffected = 0;

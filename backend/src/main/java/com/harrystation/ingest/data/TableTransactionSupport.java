@@ -11,6 +11,7 @@ public final class TableTransactionSupport {
     private TableTransactionSupport() { }
     public static void require(Connection connection, DataSourceRecord source, ResolvedTable table) {
         if (source.writePolicy() == WritePolicy.ALLOW_NON_TRANSACTIONAL) return;
+        DataExecutionControl.ensureActiveIfCurrent();
         try {
             var metadata = connection.getMetaData();
             String product = metadata.getDatabaseProductName();
@@ -20,7 +21,11 @@ public final class TableTransactionSupport {
                 try (var statement = connection.prepareStatement(
                     "SELECT t.ENGINE FROM information_schema.TABLES t "
                     + "WHERE t.TABLE_SCHEMA = ? AND t.TABLE_NAME = ? AND t.TABLE_TYPE = 'BASE TABLE'")) {
-                    statement.setQueryTimeout(5);
+                    DataExecutionControl.registerStatementIfCurrent(statement);
+                    int timeoutSeconds = DataExecutionControl.effectiveStatementTimeoutSeconds(5);
+                    if (timeoutSeconds > 0) {
+                        statement.setQueryTimeout(timeoutSeconds);
+                    }
                     statement.setString(1, table.catalog() != null ? table.catalog() : table.schema());
                     statement.setString(2, table.table());
                     try (var result = statement.executeQuery()) {

@@ -59,10 +59,12 @@ public class DataWriteTransaction {
                 "非事务模式每请求只允许一条 DML，多行 INSERT 不支持");
         }
         try {
+            DataExecutionControl.ensureActiveIfCurrent();
             if (!connection.getAutoCommit()) {
                 connection.setAutoCommit(true);
             }
             T value = work.run(connection);
+            DataExecutionControl.ensureActiveIfCurrent();
             return new WriteOutcome<>(value, false);
         } catch (ApiException ex) {
             throw ex;
@@ -79,6 +81,7 @@ public class DataWriteTransaction {
         boolean transactionStarted = false;
         boolean resolved = false;
         try {
+            DataExecutionControl.ensureActiveIfCurrent();
             DatabaseMetaData metaData = connection.getMetaData();
             if (!metaData.supportsTransactions()) {
                 throw transactionUnsupported();
@@ -103,12 +106,14 @@ public class DataWriteTransaction {
                 resolved = rollback(connection, ex);
                 throw new ApiException(HttpStatus.INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", "写入失败");
             }
+            DataExecutionControl.ensureActiveIfCurrent();
             try {
                 connection.commit();
                 resolved = true;
             } catch (SQLException ex) {
                 throw JdbcErrors.resultUncertain(ex);
             }
+            DataExecutionControl.ensureActiveIfCurrent();
             return new WriteOutcome<>(value, true);
         } catch (ApiException ex) {
             throw ex;

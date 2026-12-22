@@ -1,6 +1,7 @@
 package com.harrystation.ingest.ingest;
 
 import com.harrystation.ingest.common.ApiException;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -32,13 +33,28 @@ public class LegacyIngestExceptionHandler {
     @ExceptionHandler(ApiException.class)
     public ResponseEntity<LegacyErrorResponse> handleApi(
         ApiException ex,
+        HttpServletRequest request,
         HttpServletResponse response
     ) {
         if (ex.getRetryAfterSeconds() != null) {
             response.setHeader(HttpHeaders.RETRY_AFTER, ex.getRetryAfterSeconds().toString());
         }
+        if (isDataPlaneRejection(ex.getStatus())) {
+            log.warn(
+                "Legacy data request rejected, traceId={}, status={}, code={}",
+                request.getAttribute("traceId"),
+                ex.getStatus().value(),
+                ex.getCode());
+        }
         return ResponseEntity.status(ex.getStatus())
             .body(new LegacyErrorResponse(ex.getStatus().value(), ex.getMessage()));
+    }
+
+    private static boolean isDataPlaneRejection(HttpStatus status) {
+        return status == HttpStatus.PAYLOAD_TOO_LARGE
+            || status == HttpStatus.TOO_MANY_REQUESTS
+            || status == HttpStatus.SERVICE_UNAVAILABLE
+            || status == HttpStatus.GATEWAY_TIMEOUT;
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)

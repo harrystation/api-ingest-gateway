@@ -88,6 +88,7 @@ public class DataProcessingService {
         Boolean transactional = null;
         ApiException failure = null;
         try {
+            DataExecutionControl.ensureActiveIfCurrent();
             token = tokenAuthenticator.authenticateById(context.tokenId());
             if (token.dataSourceId() != context.expectedDataSourceId()
                 || !token.inputPluginCode().equals(context.expectedPluginCode())) {
@@ -134,6 +135,8 @@ public class DataProcessingService {
                 } catch (SQLException ex) {
                     throw JdbcErrors.dataConnectionFailed(ex);
                 }
+                DataExecutionControl.registerConnectionIfCurrent(connection);
+                DataExecutionControl.ensureActiveIfCurrent();
                 ResolvedTable table = tableResolver.resolveAuthorized(
                     connection,
                     dataSource,
@@ -144,6 +147,7 @@ public class DataProcessingService {
                 if (request.operation() != DataOperation.SELECT) {
                     TableTransactionSupport.require(connection, dataSource, table);
                 }
+                DataExecutionControl.ensureActiveIfCurrent();
                 tableName = table.table();
                 OperationResults.OperationResult result = switch (request.operation()) {
                     case INSERT -> {
@@ -213,6 +217,7 @@ public class DataProcessingService {
                             transactional);
                     }
                 };
+                DataExecutionControl.ensureActiveIfCurrent();
                 return result;
             } finally {
                 closeQuietly(connection, context.traceId());

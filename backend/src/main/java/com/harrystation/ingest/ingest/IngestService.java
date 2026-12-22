@@ -4,6 +4,7 @@ import com.harrystation.ingest.apikey.ApiKeyRecord;
 import com.harrystation.ingest.apikey.ApiKeyService;
 import com.harrystation.ingest.common.ApiException;
 import com.harrystation.ingest.common.JdbcErrors;
+import com.harrystation.ingest.data.DataExecutionControl;
 import com.harrystation.ingest.data.DataWriteTransaction;
 import com.harrystation.ingest.data.PhysicalTableResolver;
 import com.harrystation.ingest.data.ResolvedTable;
@@ -73,6 +74,7 @@ public class IngestService {
         int rowCount = 0;
 
         try {
+            DataExecutionControl.ensureActiveIfCurrent();
             InsertRequest request;
             try {
                 request = objectMapper.readValue(rawBody, InsertRequest.class);
@@ -112,6 +114,8 @@ public class IngestService {
                 } catch (SQLException ex) {
                     throw JdbcErrors.dataConnectionFailed(ex);
                 }
+                DataExecutionControl.registerConnectionIfCurrent(connection);
+                DataExecutionControl.ensureActiveIfCurrent();
                 ResolvedTable table = physicalTableResolver.resolveAuthorized(
                     connection,
                     dataSource,
@@ -120,6 +124,7 @@ public class IngestService {
                     "API Key 无权写入表: " + request.table(),
                     true);
                 com.harrystation.ingest.data.TableTransactionSupport.require(connection, dataSource, table);
+                DataExecutionControl.ensureActiveIfCurrent();
                 tableName = table.table();
                 DataWriteTransaction.WriteOutcome<JdbcInsertWriter.WriteResult> outcome = writeTransaction.execute(
                     connection,
@@ -127,6 +132,7 @@ public class IngestService {
                     rowCount,
                     writeConnection -> insertWriter.writeResolved(writeConnection, table, rows));
                 JdbcInsertWriter.WriteResult result = outcome.value();
+                DataExecutionControl.ensureActiveIfCurrent();
                 recordLog(
                     apiKey,
                     tableName,

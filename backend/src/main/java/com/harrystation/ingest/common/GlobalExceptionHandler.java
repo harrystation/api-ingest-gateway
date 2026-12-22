@@ -29,6 +29,13 @@ public class GlobalExceptionHandler {
         if (ex.getRetryAfterSeconds() != null) {
             response.setHeader("Retry-After", ex.getRetryAfterSeconds().toString());
         }
+        if (isDataPlaneRejection(ex.getStatus())) {
+            log.warn(
+                "Request rejected, traceId={}, status={}, code={}",
+                traceId(request),
+                ex.getStatus().value(),
+                ex.getCode());
+        }
         return ResponseEntity.status(ex.getStatus())
             .body(new ErrorResponse(
                 ex.getCode(),
@@ -83,6 +90,13 @@ public class GlobalExceptionHandler {
         log.error("Unhandled error, traceId={}", traceId(request), ex);
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
             .body(error("INTERNAL_ERROR", "服务器内部错误", request));
+    }
+
+    private static boolean isDataPlaneRejection(HttpStatus status) {
+        return status == HttpStatus.PAYLOAD_TOO_LARGE
+            || status == HttpStatus.TOO_MANY_REQUESTS
+            || status == HttpStatus.SERVICE_UNAVAILABLE
+            || status == HttpStatus.GATEWAY_TIMEOUT;
     }
 
     private static ErrorResponse error(String code, String message, HttpServletRequest request) {

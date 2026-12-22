@@ -34,10 +34,13 @@ public class SelectSqlExecutor {
         SelectPlan plan
     ) {
         String sql = selectSql(table, plan);
+        DataExecutionControl.ensureActiveIfCurrent();
         ResponseBudget budget = new ResponseBudget(responseSizeGuard.maxSelectResponseBytes());
         budget.consume(2);
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
-            int timeoutSeconds = configService.getInt(ConfigKeys.DATA_STATEMENT_TIMEOUT_SECONDS, 10);
+            DataExecutionControl.registerStatementIfCurrent(statement);
+            int timeoutSeconds = DataExecutionControl.effectiveStatementTimeoutSeconds(
+                configService.getInt(ConfigKeys.DATA_STATEMENT_TIMEOUT_SECONDS, 10));
             if (timeoutSeconds > 0) {
                 statement.setQueryTimeout(timeoutSeconds);
             }

@@ -30,8 +30,11 @@ public class InsertSqlWriter {
             throw new IllegalArgumentException("columns and rows must not be empty");
         }
         String sql = insertSql(table, columns);
-        int timeoutSeconds = configService.getInt(ConfigKeys.DATA_STATEMENT_TIMEOUT_SECONDS, 10);
+        DataExecutionControl.ensureActiveIfCurrent();
+        int timeoutSeconds = DataExecutionControl.effectiveStatementTimeoutSeconds(
+            configService.getInt(ConfigKeys.DATA_STATEMENT_TIMEOUT_SECONDS, 10));
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            DataExecutionControl.registerStatementIfCurrent(statement);
             if (timeoutSeconds > 0) {
                 statement.setQueryTimeout(timeoutSeconds);
             }

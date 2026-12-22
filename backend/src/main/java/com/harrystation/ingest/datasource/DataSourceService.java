@@ -4,6 +4,7 @@ import com.harrystation.ingest.common.ApiException;
 import com.harrystation.ingest.common.CryptoService;
 import com.harrystation.ingest.config.ConfigKeys;
 import com.harrystation.ingest.config.SystemConfigService;
+import com.harrystation.ingest.data.DataExecutionPool;
 import com.harrystation.ingest.driver.JdbcDriverRecord;
 import com.harrystation.ingest.driver.JdbcDriverRepository;
 import com.harrystation.ingest.metadata.ColumnListResponse;
@@ -27,6 +28,7 @@ public class DataSourceService {
     private final JdbcDriverRepository driverRepository;
     private final SystemConfigService configService;
     private final MetadataService metadataService;
+    private final DataExecutionPool executionPool;
 
     public DataSourceService(
         DataSourceRepository repository,
@@ -34,7 +36,8 @@ public class DataSourceService {
         CryptoService cryptoService,
         JdbcDriverRepository driverRepository,
         SystemConfigService configService,
-        MetadataService metadataService
+        MetadataService metadataService,
+        DataExecutionPool executionPool
     ) {
         this.repository = repository;
         this.registry = registry;
@@ -42,6 +45,7 @@ public class DataSourceService {
         this.driverRepository = driverRepository;
         this.configService = configService;
         this.metadataService = metadataService;
+        this.executionPool = executionPool;
     }
 
     public List<DataSourceResponse> list() {
@@ -123,6 +127,7 @@ public class DataSourceService {
         } else {
             registry.retireDisabled(id, existing.version() + 1);
         }
+        executionPool.onDataSourceChanged(record);
         return get(id);
     }
 
@@ -151,6 +156,7 @@ public class DataSourceService {
                     throw new ApiException(HttpStatus.NOT_FOUND, "NOT_FOUND", "数据源不存在");
                 }
                 registry.retire(id);
+                executionPool.onDataSourceDeleted(id);
                 return null;
             });
             return null;
