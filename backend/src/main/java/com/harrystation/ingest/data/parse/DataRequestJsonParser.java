@@ -2,7 +2,6 @@ package com.harrystation.ingest.data.parse;
 
 import com.harrystation.ingest.common.ApiException;
 import com.harrystation.ingest.data.dto.DataRequest;
-import java.nio.charset.StandardCharsets;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 import tools.jackson.core.JacksonException;
@@ -12,16 +11,17 @@ import tools.jackson.databind.MapperFeature;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * Strict JSON parser for the frozen data request contract.
+ * Strict byte[] parser for the frozen data request contract.
  *
  * <p>The Step 4 JSON input plugin must use this parser so worker-thread parsing
- * and the Step 1 contract tests use exactly the same Jackson configuration.</p>
+ * and the Step 1 contract tests use exactly the same Jackson configuration and
+ * the same UTF-8 input path.</p>
  *
- * <p>Parser-level rejections: unknown object fields, duplicate JSON keys,
- * trailing tokens, invalid enum names/case, floats or strings used for integer
- * fields. Semantic rules (missing required fields, empty arrays, operation-specific
- * fields, where value rules, table/column authorization) belong to the later
- * validator, not this parser.</p>
+ * <p>Parser-level rejections: invalid UTF-8, unknown object fields, duplicate
+ * JSON keys, trailing tokens, invalid enum names/case, floats or strings used
+ * for integer fields. Semantic rules (missing required fields, empty arrays,
+ * operation-specific fields, where value rules, table/column authorization)
+ * belong to the later validator, not this parser.</p>
  */
 @Component
 public class DataRequestJsonParser {
@@ -38,32 +38,18 @@ public class DataRequestJsonParser {
             .build();
     }
 
-    public DataRequest parse(String json) {
-        try {
-            return mapper.readValue(json, DataRequest.class);
-        } catch (JacksonException ex) {
-            throw invalidContract();
-        }
-    }
-
+    /**
+     * The only production parse entry point. Input must be UTF-8 JSON bytes.
+     */
     public DataRequest parse(byte[] json) {
+        if (json == null || json.length == 0) {
+            throw invalidContract();
+        }
         try {
             return mapper.readValue(json, DataRequest.class);
         } catch (JacksonException ex) {
             throw invalidContract();
         }
-    }
-
-    public DataRequest parse(byte[] json, int offset, int length) {
-        try {
-            return mapper.readValue(json, offset, length, DataRequest.class);
-        } catch (JacksonException ex) {
-            throw invalidContract();
-        }
-    }
-
-    public DataRequest parseUtf8(byte[] json) {
-        return parse(new String(json, StandardCharsets.UTF_8));
     }
 
     private static ApiException invalidContract() {

@@ -75,10 +75,11 @@ DTO 代码目录：`backend/src/main/java/com/harrystation/ingest/data/dto/`
 
 ### 2.4 严格解析与后续校验的边界
 
-Step 4 的 JSON 输入插件必须复用 `com.harrystation.ingest.data.parse.DataRequestJsonParser`，不能改用 Spring Boot 默认的宽松 `ObjectMapper`。
+Step 4 的 JSON 输入插件必须复用 `com.harrystation.ingest.data.parse.DataRequestJsonParser`，不能改用 Spring Boot 默认的宽松 `ObjectMapper`；解析器保持在后端模块，不提前移入 SPI API。生产解析只使用 `parse(byte[])` 这一字节入口，不提供字符串宽容入口。
 
 **严格解析器（return 400 `VALIDATION_ERROR`）负责：**
 
+- 非法 UTF-8 字节（必须报错，不能替换为 `�` 后继续）；
 - 未知顶层字段、未知 `where` 字段；
 - 重复 JSON key（顶层及嵌套对象）；
 - 非法 `operation` / `where.op` 枚举字符串或大小写不匹配（如 `insert`、`EQ`）；
