@@ -220,6 +220,7 @@ DELETE 的 `operation` 为 `DELETE`。写操作为 0 行受影响时仍为成功
 
 - 机器 token 绑定：`data_source_id`、`input_plugin_code`（默认 `json`）、`allowed_tables`、`allowed_operations`、启用状态、可选过期时间；可记录 `source_endpoint_template_id`。
 - `allowed_tables` 使用结构化身份 `{catalog, schema, table}`：省略或空白 catalog/schema 归一化为 `null`，授权匹配按三个字段精确相等（包括 null），不使用通配符；同名表不会因省略 schema 而扩大权限。
+- 第 4 步执行边界：当前 `ApiTokenScopeService` 比较请求与 token 中的结构化名称；执行链必须先将授权表和请求表解析到同一个真实物理对象，再核对授权，并使用该对象生成 SQL。授权检查与执行不得分别使用两套默认 catalog/schema 解析结果。
 - 服务在认证 token 后选择插件；客户端不能通过请求参数或请求头切换插件。
 - Content-Type 必须与所选插件声明匹配；JSON 首版只接受 `application/json`，不匹配返回 415。
 - endpoint 是可选的配置模板：创建 token 时从 endpoint 复制输入插件、数据源、允许表和允许操作；token 可独立编辑；运行期只以 token 为准；修改 endpoint 不会自动改变已发 token。

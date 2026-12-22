@@ -11,6 +11,8 @@ const client = axios.create({
 let accessToken = null
 let currentUser = null
 let csrfToken = null
+let sessionGeneration = 0
+let sessionTransitionCount = 0
 let refreshPromise = null
 
 function readCookie(name) {
@@ -36,6 +38,7 @@ function setSession(data) {
 }
 
 export function clearSession() {
+  sessionGeneration += 1
   accessToken = null
   currentUser = null
   csrfToken = null
@@ -54,22 +57,33 @@ function redirectToLogin() {
 }
 
 async function refreshSession() {
+  if (sessionTransitionCount > 0) {
+    throw new Error('会话正在切换')
+  }
   if (!refreshPromise) {
-    refreshPromise = (async () => {
+    const generation = sessionGeneration
+    const promise = (async () => {
       const { data } = await authClient.post('/api/auth/refresh', null, {
         headers: csrfHeaders(),
       })
+      if (generation !== sessionGeneration) {
+        throw new Error('刷新结果已失效')
+      }
       setSession(data)
       return data
     })().finally(() => {
-      refreshPromise = null
+      if (refreshPromise === promise) {
+        refreshPromise = null
+      }
     })
+    refreshPromise = promise
   }
   return refreshPromise
 }
 
 client.interceptors.request.use((config) => {
   config._authTokenUsed = accessToken
+  config._sessionGeneration = sessionGeneration
   if (accessToken) {
     config.headers.Authorization = `Bearer ${accessToken}`
   }
@@ -82,6 +96,12 @@ client.interceptors.response.use(
     const status = error.response?.status
     const original = error.config
     if (status !== 401 || !original || original._authRetry) {
+      return Promise.reject(error)
+    }
+    const requestGeneration = original._sessionGeneration
+    if (requestGeneration !== sessionGeneration) {
+      // The request belongs to a session that has already been cleared or
+      // replaced. It must not refresh or clear the newer session.
       return Promise.reject(error)
     }
     const method = (original.method || 'get').toLowerCase()
@@ -102,8 +122,10 @@ client.interceptors.response.use(
     try {
       await refreshSession()
     } catch (refreshError) {
-      clearSession()
-      redirectToLogin()
+      if (requestGeneration === sessionGeneration) {
+        clearSession()
+        redirectToLogin()
+      }
       return Promise.reject(refreshError)
     }
     if (!safeMethod) {
@@ -122,21 +144,38 @@ export function errorMessage(error) {
 
 export const api = {
   async login(username, password) {
-    const { data } = await authClient.post('/api/auth/login', { username, password })
-    setSession(data)
-    return data
+    clearSession()
+    const generation = sessionGeneration
+    sessionTransitionCount += 1
+    try {
+      const { data } = await authClient.post('/api/auth/login', { username, password })
+      if (generation !== sessionGeneration) {
+        throw new Error('登录会话状态已变化')
+      }
+      setSession(data)
+      return data
+    } finally {
+      sessionTransitionCount -= 1
+    }
   },
 
   async logout() {
+    const headers = csrfHeaders()
+    sessionTransitionCount += 1
+    clearSession()
     try {
-      await authClient.post('/api/auth/logout', null, { headers: csrfHeaders() })
+      await authClient.post('/api/auth/logout', null, { headers })
     } finally {
-      clearSession()
+      sessionTransitionCount -= 1
     }
   },
 
   async me() {
+    const generation = sessionGeneration
     const { data } = await client.get('/api/auth/me')
+    if (generation !== sessionGeneration) {
+      throw new Error('会话状态已变化')
+    }
     currentUser = data
     return data
   },

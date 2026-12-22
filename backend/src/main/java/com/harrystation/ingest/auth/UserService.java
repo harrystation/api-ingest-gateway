@@ -16,19 +16,22 @@ public class UserService {
     private final AuthService authService;
     private final RefreshTokenRepository refreshTokenRepository;
     private final TransactionTemplate transactionTemplate;
+    private final AdminMembershipGuard adminMembershipGuard;
 
     public UserService(
         UserRepository userRepository,
         PasswordEncoder passwordEncoder,
         AuthService authService,
         RefreshTokenRepository refreshTokenRepository,
-        TransactionTemplate transactionTemplate
+        TransactionTemplate transactionTemplate,
+        AdminMembershipGuard adminMembershipGuard
     ) {
         this.userRepository = userRepository;
         this.passwordEncoder = passwordEncoder;
         this.authService = authService;
         this.refreshTokenRepository = refreshTokenRepository;
         this.transactionTemplate = transactionTemplate;
+        this.adminMembershipGuard = adminMembershipGuard;
     }
 
     public List<UserRecord> list() {
@@ -63,6 +66,10 @@ public class UserService {
 
     public UserRecord update(long id, String rawRole, Boolean rawEnabled, long actorId) {
         return transactionTemplate.execute(status -> {
+            // Serialize the enabled-admin count check and the membership
+            // change on one shared database row, even across instances. Lock
+            // the guard before any user row to keep lock acquisition ordered.
+            adminMembershipGuard.lock();
             UserRecord existing = userRepository.findByIdForUpdate(id)
                 .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "NOT_FOUND", "用户不存在"));
             String role = rawRole == null ? existing.role() : normalizeRole(rawRole);

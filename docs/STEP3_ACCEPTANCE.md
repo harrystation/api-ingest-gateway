@@ -1,7 +1,7 @@
 # Step 3 认证与机器 Token 交付记录
 
 日期：2026-12-22  
-范围：登录/注册开关/首次改密、JWT access + 旋转 refresh 会话、登录失败锁定、机器 Token 管理、可复用 Token 认证与作用域校验、管理前端恢复、OpenAPI。
+范围：登录/注册开关/首次改密、JWT access + 旋转 refresh 会话、登录失败锁定、机器 Token 管理、可复用 Token 认证与作用域校验、管理前端恢复、OpenAPI；以及 review 后的最后管理员并发保护和前端会话代次修复。
 
 ## 1. 完成内容
 
@@ -41,7 +41,30 @@
 - 新增 [docs/openapi.yaml](openapi.yaml)，覆盖认证、用户、机器 Token、输入插件、驱动、数据源、元数据、日志和兼容接口；未来 `/api/v1/data` 标注 `x-implementation-status: contract-only`，未标记为已实现。
 - 更新 [docs/API_CONTRACT.md](API_CONTRACT.md)、[README.md](../README.md)、[docs/IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md)。
 
-## 2. 测试命令与结果
+## 2. Review 后修复
+
+### [P1] 最后管理员并发保护
+
+- `UserService.update` 在事务内先通过 `AdminMembershipGuard` 锁定 `system_config` 中由 V2 初始化的稳定行，再锁定目标用户并执行启用的 ADMIN 计数和角色/启停变更。管理员数量检查与移除操作因此共享同一个跨实例数据库串行化边界，未使用单实例 Java 锁，也没有无序锁多个用户行。
+- 锁顺序固定为“共享守卫行 → 目标用户行”；新增 `LastAdminConcurrencyTests`，使用两个独立 `UserService`/事务模板实例并发执行，覆盖“两个 ADMIN 互相停用”和“两个 ADMIN 分别降级自己”，断言最多一个成功、失败方为 `LAST_ADMIN`，最终仍有一个启用的 ADMIN。
+
+### [P2] 前端过期 refresh 响应隔离
+
+- `api.js` 增加 `sessionGeneration`：清理、退出、重新登录时推进代次；refresh 和 `me` 只有在代次未变化时才允许更新会话。
+- refresh 响应在写入会话前校验代次；旧代次响应不恢复旧会话。
+- 登录和退出期间通过会话切换计数阻止启动新的 refresh；退出请求的 CSRF 头在清理会话前读取。
+- `refreshPromise` 的 finally 使用 Promise 身份比较，旧 refresh 结束时不会清掉新一轮 refreshPromise。
+- 新增 `frontend/tests/session-race.test.mjs`（Node 内置测试运行器，无额外依赖），覆盖：
+  - refresh 已发出 → 退出完成 → 旧 refresh 响应到达；
+  - 旧 refresh 未完成 → 新账号登录 → 旧响应到达；
+  - 旧 refresh finally 与新一轮 refreshPromise 交错；
+  - 退出期间禁止发起新 refresh。
+
+### 第 4 步集成边界（记录）
+
+`ApiTokenScopeService` 当前比较请求和 token 中的结构化 catalog/schema/table 名称。第 4 步执行链必须先把授权表与请求表解析到同一个真实物理对象后再核对授权，并使用该物理对象生成 SQL；不能授权检查后改用另一套默认 catalog/schema 执行。该约束已同步记录到 `docs/API_CONTRACT.md` 和 `docs/IMPLEMENTATION_PLAN.md`。
+
+## 3. 测试命令与结果
 
 ### 后端全量测试
 
@@ -53,10 +76,19 @@ cd backend
 结果（实际执行）：
 
 ```text
-TOTAL tests=61 failures=0 errors=0 skipped=0
+TOTAL tests=63 failures=0 errors=0 skipped=0
 ```
 
-包含既有的 Step 1/2 基线测试，以及 Step 3 新增的认证、登录锁定、refresh 竞态/回滚、Token 管理/作用域/轮换原子性、Cookie 属性和旧库迁移测试。
+包含既有的 Step 1/2 基线测试，以及 Step 3 新增的认证、登录锁定、refresh 竞态/回滚、最后管理员并发、Token 管理/作用域/轮换原子性、Cookie 属性和旧库迁移测试。
+
+### 前端会话竞态测试
+
+```powershell
+cd frontend
+pnpm test:session
+```
+
+结果（实际执行）：`4 tests, 4 pass, 0 fail`。测试使用 Node 内置测试运行器和本地 HTTP 假后端，覆盖旧 refresh 响应、退出/重新登录交错、旧 finally 不清理新 Promise、退出期间禁止新 refresh。
 
 ### 前端构建
 
@@ -85,7 +117,7 @@ app_startup=PASS repeated_startup=PASS second_start_migrations=0
 RESULT=PASS
 ```
 
-本步未新增 V3 迁移；V1/V2 未修改。上述验证同时确认 Step 3 的首次改密/旧密码失效/新密码登录在 MySQL 元数据库上可启动。
+本步未新增 V3 迁移；V1/V2 未修改。上述验证同时确认 Step 3 的首次改密/旧密码失效/新密码登录在 MySQL 元数据库上可启动；review 修复后再次执行，结果相同。
 
 ### OpenAPI 语法与引用检查
 
@@ -123,11 +155,11 @@ SUMMARY=14 checks
 
 说明：登录后先被强制跳转改密；改密前刷新页面仍能恢复 must-change 会话；改密后旧密码登录失败、新密码登录成功；登录后刷新页面可恢复管理会话；Token 创建弹窗显示一次性明文并在关闭后清空；退出后回到登录页；注册关闭时直达注册页显示“注册未开放”。
 
-## 3. 已知限制 / 未完成项
+## 4. 已知限制 / 未完成项
 
 - `/api/v1/data`、JSON 输入插件业务解析、工作线程执行链和 JSON 插件读写实现属于后续步骤；本步只提供插件描述/注册表和可复用的 Token 认证/作用域服务。
 - endpoint 模板按本步“可选”要求未实现，后续再与配置/管理页面步骤一起补齐。
 - 登录失败计数在当前单实例内存中，进程重启后清零；多实例部署需要共享存储方案。
 - 调用日志、旧 API Key、驱动和数据源页面是 Step 3 的恢复/基础版，不是第 7 步完整最终页面。
-- 前端真实联调使用临时 CDP 脚本，未新增前端单元测试框架；页面级回归命令未纳入仓库脚本。
+- 前端真实浏览器联调仍使用临时 CDP 脚本，未提交到仓库；已提交 4 个轻量 Node 会话竞态测试（`pnpm test:session`），未搭建完整前端 E2E 框架。
 - 本步未修改 V1/V2 迁移，未部署、未推送远程仓库。
