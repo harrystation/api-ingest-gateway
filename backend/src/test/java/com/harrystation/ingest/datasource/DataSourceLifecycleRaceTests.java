@@ -43,6 +43,34 @@ class DataSourceLifecycleRaceTests {
     private JdbcDriverService driverService;
 
     @Test
+    void temporaryTestRespectsDriverWriteLock() throws Exception {
+        long id = createDataSource(createTarget("TEST_DRIVER_LOCK"));
+        DataSourceRecord record = repository.findById(id).orElseThrow();
+        var executor = java.util.concurrent.Executors.newSingleThreadExecutor();
+        var entered = new java.util.concurrent.CountDownLatch(1);
+        var result = new java.util.concurrent.atomic.AtomicReference<java.util.concurrent.Future<ConnectionTestResult>>();
+        try {
+            registry.withDriverWriteLock(record.driverId(), () -> {
+                result.set(executor.submit(() -> {
+                    entered.countDown();
+                    return registry.testConnection(record);
+                }));
+                try {
+                    assertTrue(entered.await(5, java.util.concurrent.TimeUnit.SECONDS));
+                    assertThrows(java.util.concurrent.TimeoutException.class,
+                        () -> result.get().get(500, java.util.concurrent.TimeUnit.MILLISECONDS));
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(ex);
+                }
+            });
+            assertEquals("H2", result.get().get(10, java.util.concurrent.TimeUnit.SECONDS).productName());
+        } finally {
+            executor.shutdownNow();
+            dataSourceService.delete(id);
+        }
+    }
+    @Test
     void staleSnapshotAfterUpdateCannotRepublishOldPool() throws Exception {
         String oldUrl = createTarget("ONLY_OLD");
         String newUrl = createTarget("ONLY_NEW");

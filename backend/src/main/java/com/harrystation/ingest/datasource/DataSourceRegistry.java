@@ -312,6 +312,11 @@ public class DataSourceRegistry {
     }
 
     public ConnectionTestResult testConnection(DataSourceRecord record) {
+        // Temporary pools must keep the driver alive until the test completes.
+        return withDriverReadLocks(driverIds(record), () -> testConnectionLocked(record));
+    }
+
+    private ConnectionTestResult testConnectionLocked(DataSourceRecord record) {
         HikariConfig config = new HikariConfig();
         config.setDataSource(buildDriverDataSource(record));
         config.setMaximumPoolSize(1);
