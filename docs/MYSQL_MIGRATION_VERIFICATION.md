@@ -68,3 +68,25 @@ RESULT=PASS_REPEATED_START
 ```
 
 说明：本次为一次性隔离验证，临时 schema 已删除；仓库默认自动化测试仍使用 H2。后续如把 MySQL 验证纳入 CI，需要提供专用隔离 MySQL 与只在该环境启用的测试配置。
+
+## 可重复执行脚本
+
+仓库提供了可重复执行的验证脚本和 Java 验证器：
+
+- `scripts/verify-mysql-migration.ps1`
+- `backend/src/test/java/com/harrystation/ingest/tools/MySqlMigrationVerifier.java`
+- `backend/src/test/java/com/harrystation/ingest/tools/MySqlSchemaAdmin.java`
+
+脚本从 JSON 配置文件读取连接信息，通过环境变量传递给 Maven/Java 进程；不在脚本、命令行参数或 Git 中保存凭据。运行方式（PowerShell，需要 JDK 17 和可访问的隔离 MySQL 测试实例）：
+
+```powershell
+.\scripts\verify-mysql-migration.ps1 `
+  -ConfigPath 'C:\path\to\mysql-test-config.json' `
+  -WithAppStartup
+```
+
+- 不带 `-WithAppStartup` 时只验证空库迁移、旧数据升级、约束/回填、重复迁移和旧密码保留。
+- 带 `-WithAppStartup` 时还会打包并启动真实 jar，验证默认管理员首次改密、重启后旧密码失败/新密码成功、二次启动无重复迁移；临时 schema 在退出时删除。
+- 脚本执行成功时最后输出 `RESULT=PASS`；应用启动验证额外输出 `app_startup=PASS repeated_startup=PASS second_start_migrations=0`。
+- 上述脚本已在 2026-12-22 使用同一隔离 MySQL 实例实际执行通过，覆盖本文列出的全部场景。
+- 如果执行策略禁止直接运行脚本，可显式使用 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File ...`。

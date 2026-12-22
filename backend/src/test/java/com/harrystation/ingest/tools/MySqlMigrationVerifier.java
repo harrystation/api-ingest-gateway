@@ -1,0 +1,257 @@
+package com.harrystation.ingest.tools;
+
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.util.UUID;
+import org.flywaydb.core.Flyway;
+import org.flywaydb.core.api.output.MigrateResult;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+
+public class MySqlMigrationVerifier {
+    private static final String MIGRATIONS = "filesystem:src/main/resources/db/migration";
+
+    public static void main(String[] args) throws Exception {
+        String host = requireEnv("MYSQL_HOST");
+        String port = requireEnv("MYSQL_PORT");
+        String user = requireEnv("MYSQL_USER");
+        String password = requireEnv("MYSQL_PASSWORD");
+        String serverUrl = "jdbc:mysql://" + host + ":" + port
+            + "/?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai"
+            + "&useSSL=false&allowPublicKeyRetrieval=true&connectTimeout=5000&socketTimeout=30000";
+        String suffix = UUID.randomUUID().toString().replace("-", "").substring(0, 10);
+        String emptySchema = "ingest_mig_empty_" + suffix;
+        String upgradeSchema = "ingest_mig_upgrade_" + suffix;
+        boolean createdEmpty = false;
+        boolean createdUpgrade = false;
+        try (Connection server = DriverManager.getConnection(serverUrl, user, password)) {
+            try (Statement statement = server.createStatement()) {
+                statement.execute("CREATE DATABASE `" + emptySchema + "` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
+                createdEmpty = true;
+                statement.execute("CREATE DATABASE `" + upgradeSchema + "` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
+                createdUpgrade = true;
+            }
+            System.out.println("server=" + one(server, "SELECT VERSION()"));
+            System.out.println("current_user=" + one(server, "SELECT CURRENT_USER()"));
+            checkEmptyMigration(user, password, host, port, emptySchema);
+            checkUpgradeMigration(user, password, host, port, upgradeSchema);
+            System.out.println("RESULT=PASS");
+        } finally {
+            try (Connection server = DriverManager.getConnection(serverUrl, user, password);
+                 Statement statement = server.createStatement()) {
+                if (createdEmpty) {
+                    statement.execute("DROP DATABASE IF EXISTS `" + emptySchema + "`");
+                }
+                if (createdUpgrade) {
+                    statement.execute("DROP DATABASE IF EXISTS `" + upgradeSchema + "`");
+                }
+            }
+        }
+    }
+
+    private static void checkEmptyMigration(
+        String user, String password, String host, String port, String schema
+    ) throws Exception {
+        String url = jdbcUrl(host, port, schema);
+        Flyway flyway = Flyway.configure()
+            .dataSource(url, user, password)
+            .locations(MIGRATIONS)
+            .load();
+        MigrateResult first = flyway.migrate();
+        require(first.migrationsExecuted == 2, "empty schema should execute V1 and V2");
+        require("2".equals(flyway.info().current().getVersion().getVersion()), "empty schema should be at V2");
+
+        try (Connection connection = DriverManager.getConnection(url, user, password)) {
+            require(oneInt(connection, "SELECT COUNT(*) FROM jdbc_driver WHERE builtin = TRUE") == 3, "builtin drivers");
+            require(oneInt(connection, "SELECT COUNT(*) FROM system_config") == 30, "system config seed");
+            require(oneInt(connection, "SELECT COUNT(*) FROM data_source") == 0, "empty data_source");
+        }
+        MigrateResult second = flyway.migrate();
+        require(second.migrationsExecuted == 0, "repeated empty migration should be a no-op");
+        System.out.println("empty_schema migrations=" + first.migrationsExecuted
+            + " repeated_migrations=" + second.migrationsExecuted);
+    }
+
+    private static void checkUpgradeMigration(
+        String user, String password, String host, String port, String schema
+    ) throws Exception {
+        String url = jdbcUrl(host, port, schema);
+        Flyway v1 = Flyway.configure()
+            .dataSource(url, user, password)
+            .locations(MIGRATIONS)
+            .target("1")
+            .load();
+        MigrateResult v1Result = v1.migrate();
+        require(v1Result.migrationsExecuted == 1, "upgrade schema should execute V1 first");
+
+        BCryptPasswordEncoder encoder = new BCryptPasswordEncoder();
+        String oldHash = encoder.encode("legacy-password");
+        try (Connection connection = DriverManager.getConnection(url, user, password)) {
+            execute(connection,
+                "INSERT INTO sys_user (username, password_hash, enabled) VALUES (?, ?, TRUE)",
+                "legacy-admin", oldHash);
+            long userId = oneLong(connection, "SELECT id FROM sys_user WHERE username = 'legacy-admin'");
+            execute(connection,
+                "INSERT INTO data_source (name, db_type, host, port, db_name, jdbc_url, username, password_cipher) "
+                    + "VALUES ('legacy-mysql', 'mysql', 'db.example', NULL, 'demo', NULL, 'legacy-user', 'cipher')");
+            execute(connection,
+                "INSERT INTO data_source (name, db_type, host, port, db_name, jdbc_url, username, password_cipher) "
+                    + "VALUES ('legacy-starrocks', 'starrocks', 'sr.example', NULL, 'analytics', NULL, 'legacy-user', 'cipher')");
+            execute(connection,
+                "INSERT INTO data_source (name, db_type, host, port, db_name, jdbc_url, username, password_cipher) "
+                    + "VALUES ('legacy-preset-url', 'mysql', 'preset.example', 3307, 'preset', 'jdbc:mysql://already-set', 'u', 'cipher')");
+            long mysqlId = oneLong(connection, "SELECT id FROM data_source WHERE name = 'legacy-mysql'");
+            long starrocksId = oneLong(connection, "SELECT id FROM data_source WHERE name = 'legacy-starrocks'");
+            String keyHash1 = "a".repeat(64);
+            String keyHash2 = "b".repeat(64);
+            execute(connection,
+                "INSERT INTO api_key (name, data_source_id, key_hash, key_prefix, allowed_tables, enabled) "
+                    + "VALUES ('legacy-key', ?, ?, 'prefix1', 'a,b', TRUE)",
+                mysqlId, keyHash1);
+            execute(connection,
+                "INSERT INTO api_key (name, data_source_id, key_hash, key_prefix, allowed_tables, enabled) "
+                    + "VALUES ('legacy-empty-tables', ?, ?, 'prefix2', NULL, FALSE)",
+                starrocksId, keyHash2);
+
+            Flyway latest = Flyway.configure()
+                .dataSource(url, user, password)
+                .locations(MIGRATIONS)
+                .load();
+            MigrateResult v2Result = latest.migrate();
+            require(v2Result.migrationsExecuted == 1, "upgrade schema should execute V2");
+
+            require(oldHash.equals(oneString(connection, "SELECT password_hash FROM sys_user WHERE id = " + userId)),
+                "legacy password hash must be preserved");
+            require(encoder.matches("legacy-password",
+                    oneString(connection, "SELECT password_hash FROM sys_user WHERE id = " + userId)),
+                "legacy password must remain usable");
+            require("ADMIN".equals(oneString(connection,
+                    "SELECT role FROM sys_user WHERE id = " + userId)), "role backfill");
+            require(oneInt(connection, "SELECT must_change_password FROM sys_user WHERE id = " + userId) == 0,
+                "must_change_password backfill");
+            require(oneInt(connection, "SELECT token_version FROM sys_user WHERE id = " + userId) == 0,
+                "token_version backfill");
+
+            long mysqlDriverId = oneLong(connection, "SELECT id FROM jdbc_driver WHERE code = 'mysql'");
+            long starrocksDriverId = oneLong(connection, "SELECT id FROM jdbc_driver WHERE code = 'starrocks'");
+            require(mysqlDriverId == oneLong(connection,
+                "SELECT driver_id FROM data_source WHERE name = 'legacy-mysql'"), "mysql driver bind");
+            require(starrocksDriverId == oneLong(connection,
+                "SELECT driver_id FROM data_source WHERE name = 'legacy-starrocks'"), "starrocks driver bind");
+            String mysqlUrl = oneString(connection,
+                "SELECT jdbc_url FROM data_source WHERE name = 'legacy-mysql'");
+            require(mysqlUrl.contains("jdbc:mysql://db.example:3306/demo"), "mysql url backfill");
+            require(mysqlUrl.contains("serverTimezone=Asia/Shanghai"), "mysql url timezone");
+            String starrocksUrl = oneString(connection,
+                "SELECT jdbc_url FROM data_source WHERE name = 'legacy-starrocks'");
+            require(starrocksUrl.contains("sr.example:9030/analytics"), "starrocks url port backfill");
+            require("jdbc:mysql://already-set".equals(oneString(connection,
+                "SELECT jdbc_url FROM data_source WHERE name = 'legacy-preset-url'")), "existing url retained");
+            require("REQUIRE_TRANSACTION".equals(oneString(connection,
+                "SELECT write_policy FROM data_source WHERE name = 'legacy-mysql'")), "write policy default");
+            require(oneInt(connection, "SELECT version FROM data_source WHERE name = 'legacy-mysql'") == 0,
+                "version default");
+            require(oneInt(connection, "SELECT pool_max FROM data_source WHERE name = 'legacy-mysql'") == 5,
+                "pool max default");
+            require(oneInt(connection, "SELECT max_concurrency FROM data_source WHERE name = 'legacy-mysql'") == 5,
+                "max concurrency default");
+
+            require(oneInt(connection, "SELECT COUNT(*) FROM api_token") == 2, "api_key migration count");
+            require("legacy-key".equals(oneString(connection,
+                "SELECT name FROM api_token WHERE token_hash = '" + keyHash1 + "'")), "api token name");
+            require("json".equals(oneString(connection,
+                "SELECT input_plugin_code FROM api_token WHERE token_hash = '" + keyHash1 + "'")), "api token plugin");
+            require("[\"a\",\"b\"]".equals(oneString(connection,
+                "SELECT allowed_tables_json FROM api_token WHERE token_hash = '" + keyHash1 + "'")), "api token tables");
+            require("[\"INSERT\"]".equals(oneString(connection,
+                "SELECT allowed_operations_json FROM api_token WHERE token_hash = '" + keyHash1 + "'")), "api token ops");
+            require("[]".equals(oneString(connection,
+                "SELECT allowed_tables_json FROM api_token WHERE token_hash = '" + keyHash2 + "'")), "empty tables");
+            require(oneInt(connection,
+                "SELECT enabled FROM api_token WHERE token_hash = '" + keyHash2 + "'") == 0, "api token enabled");
+            require(oneString(connection,
+                "SELECT token_prefix FROM api_token WHERE token_hash = '" + keyHash1 + "'").equals("prefix1"),
+                "api token prefix");
+
+            boolean driverFkRejected = false;
+            try {
+                execute(connection, "UPDATE data_source SET driver_id = 999999 WHERE id = " + mysqlId);
+            } catch (SQLException ex) {
+                driverFkRejected = true;
+            }
+            require(driverFkRejected, "data_source.driver_id FK must reject missing driver");
+            boolean tokenFkRejected = false;
+            try {
+                execute(connection,
+                    "INSERT INTO api_token (name, data_source_id, token_hash, token_prefix, allowed_tables_json, allowed_operations_json) "
+                        + "VALUES ('bad', 999999, '" + "c".repeat(64) + "', 'bad', '[]', '[\"INSERT\"]')");
+            } catch (SQLException ex) {
+                tokenFkRejected = true;
+            }
+            require(tokenFkRejected, "api_token.data_source_id FK must reject missing data source");
+
+            MigrateResult repeat = latest.migrate();
+            require(repeat.migrationsExecuted == 0, "repeated upgrade migration should be a no-op");
+            require("2".equals(latest.info().current().getVersion().getVersion()), "upgrade schema should be at V2");
+            System.out.println("upgrade_schema migrations=" + v1Result.migrationsExecuted + "+" + v2Result.migrationsExecuted
+                + " repeated_migrations=" + repeat.migrationsExecuted
+                + " password_preserved=true");
+        }
+    }
+
+    private static String jdbcUrl(String host, String port, String schema) {
+        return "jdbc:mysql://" + host + ":" + port + "/" + schema
+            + "?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai"
+            + "&useSSL=false&allowPublicKeyRetrieval=true&connectTimeout=5000&socketTimeout=30000";
+    }
+
+    private static void execute(Connection connection, String sql, Object... parameters) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            for (int i = 0; i < parameters.length; i++) {
+                statement.setObject(i + 1, parameters[i]);
+            }
+            statement.executeUpdate();
+        }
+    }
+
+    private static String oneString(Connection connection, String sql) throws SQLException {
+        try (Statement statement = connection.createStatement();
+             ResultSet resultSet = statement.executeQuery(sql)) {
+            require(resultSet.next(), "query returned no row");
+            return resultSet.getString(1);
+        }
+    }
+
+    private static long oneLong(Connection connection, String sql) throws SQLException {
+        try (Statement statement = connection.createStatement();
+             ResultSet resultSet = statement.executeQuery(sql)) {
+            require(resultSet.next(), "query returned no row");
+            return resultSet.getLong(1);
+        }
+    }
+
+    private static int oneInt(Connection connection, String sql) throws SQLException {
+        return (int) oneLong(connection, sql);
+    }
+
+    private static String one(Connection connection, String sql) throws SQLException {
+        return oneString(connection, sql);
+    }
+
+    private static void require(boolean condition, String message) {
+        if (!condition) {
+            throw new IllegalStateException("CHECK FAILED: " + message);
+        }
+    }
+
+    private static String requireEnv(String name) {
+        String value = System.getenv(name);
+        if (value == null || value.isEmpty()) {
+            throw new IllegalStateException("missing env " + name);
+        }
+        return value;
+    }
+}

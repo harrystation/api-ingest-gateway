@@ -154,12 +154,14 @@ public class JdbcDriverService {
             ? existing.name()
             : requireText(request.name(), "驱动名称不能为空", 128);
         boolean enabled = request.enabled() == null ? existing.enabled() : request.enabled();
-        driverRepository.updateNameAndEnabled(id, name, enabled);
-        if (!enabled) {
-            // Stop new leases immediately; the loader is evicted after every
-            // in-flight connection for this driver has been returned.
-            dataSourceRegistry.retireByDriver(id);
-        }
+        dataSourceRegistry.withDriverWriteLock(id, () -> {
+            driverRepository.updateNameAndEnabled(id, name, enabled);
+            if (!enabled) {
+                // Stop new leases and retire current pools while the driver
+                // write lock blocks new data-plane leases for this driver.
+                dataSourceRegistry.retireByDriverLocked(id);
+            }
+        });
         return get(id);
     }
 
@@ -168,31 +170,34 @@ public class JdbcDriverService {
         if (existing.builtin()) {
             throw new ApiException(HttpStatus.CONFLICT, "BUILTIN_DRIVER", "内置驱动不能删除");
         }
-        long dataSources = dataSourceRepository.countByDriverId(id);
-        if (dataSources > 0) {
-            throw new ApiException(
-                HttpStatus.CONFLICT,
-                "DRIVER_IN_USE",
-                "驱动仍被数据源引用",
-                null,
-                null,
-                null,
-                Map.of("dataSources", dataSources));
-        }
-        if (!dataSourceRegistry.awaitPoolsDrained(id, 5000)) {
-            throw new ApiException(
-                HttpStatus.CONFLICT,
-                "DRIVER_IN_USE",
-                "驱动仍有在途连接，请等待事务结束后重试");
-        }
-        driverRegistry.evict(id);
-        driverRepository.deleteById(id);
-        if (existing.jarFileId() != null) {
-            pluginFileRepository.deleteById(existing.jarFileId());
-        }
-        if (existing.jarStoredPath() != null) {
-            deleteQuietly(Path.of(existing.jarStoredPath()));
-        }
+        dataSourceRegistry.withDriverWriteLock(id, () -> {
+            long dataSources = dataSourceRepository.countByDriverId(id);
+            if (dataSources > 0) {
+                throw new ApiException(
+                    HttpStatus.CONFLICT,
+                    "DRIVER_IN_USE",
+                    "驱动仍被数据源引用",
+                    null,
+                    null,
+                    null,
+                    Map.of("dataSources", dataSources));
+            }
+            dataSourceRegistry.retireByDriverLocked(id);
+            if (!dataSourceRegistry.awaitPoolsDrained(id, 5000)) {
+                throw new ApiException(
+                    HttpStatus.CONFLICT,
+                    "DRIVER_IN_USE",
+                    "驱动仍有在途连接，请等待事务结束后重试");
+            }
+            driverRegistry.evict(id);
+            driverRepository.deleteById(id);
+            if (existing.jarFileId() != null) {
+                pluginFileRepository.deleteById(existing.jarFileId());
+            }
+            if (existing.jarStoredPath() != null) {
+                deleteQuietly(Path.of(existing.jarStoredPath()));
+            }
+        });
     }
 
     private JdbcDriverRecord requireDriver(long id) {

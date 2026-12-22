@@ -10,8 +10,10 @@ import com.harrystation.ingest.metadata.ColumnListResponse;
 import com.harrystation.ingest.metadata.MetadataService;
 import com.harrystation.ingest.metadata.TableListResponse;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -62,6 +64,13 @@ public class DataSourceService {
         if (request == null) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "请求体不能为空");
         }
+        if (request.driverId() == null) {
+            return createUnlocked(request);
+        }
+        return registry.withDriverReadLocks(Set.of(request.driverId()), () -> createUnlocked(request));
+    }
+
+    private DataSourceResponse createUnlocked(DataSourceRequest request) {
         DataSourceRecord record = build(null, request);
         long id;
         try {
@@ -73,13 +82,26 @@ public class DataSourceService {
     }
 
     public DataSourceResponse update(long id, DataSourceRequest request) {
-        DataSourceRecord existing = findById(id);
         if (request == null || request.version() == null) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "更新数据源必须提供 version");
         }
-        if (existing.version() != request.version()) {
-            throw new ApiException(HttpStatus.CONFLICT, "VERSION_CONFLICT", "数据源已被其他操作修改，请刷新后重试");
-        }
+        return registry.withSourceLock(id, () -> {
+            DataSourceRecord existing = findById(id);
+            if (existing.version() != request.version()) {
+                throw new ApiException(HttpStatus.CONFLICT, "VERSION_CONFLICT", "数据源已被其他操作修改，请刷新后重试");
+            }
+            Set<Long> driverIds = new HashSet<>();
+            if (existing.driverId() != null) {
+                driverIds.add(existing.driverId());
+            }
+            if (request.driverId() != null) {
+                driverIds.add(request.driverId());
+            }
+            return registry.withDriverReadLocks(driverIds, () -> updateUnlocked(id, existing, request));
+        });
+    }
+
+    private DataSourceResponse updateUnlocked(long id, DataSourceRecord existing, DataSourceRequest request) {
         DataSourceRecord record = build(existing, request);
         DataSourceRegistry.PreparedPool prepared = record.enabled() ? registry.preparePool(record) : null;
         int updated;
@@ -99,33 +121,40 @@ public class DataSourceService {
         if (record.enabled()) {
             registry.activate(id, prepared, existing.version() + 1);
         } else {
-            registry.retire(id);
+            registry.retireDisabled(id, existing.version() + 1);
         }
         return get(id);
     }
 
     public void delete(long id) {
-        DataSourceRecord existing = findById(id);
-        long tokens = repository.countApiTokenRefs(id);
-        long templates = repository.countEndpointTemplateRefs(id);
-        long legacyKeys = repository.countLegacyApiKeyRefs(id);
-        if (tokens > 0 || templates > 0 || legacyKeys > 0) {
-            throw new ApiException(
-                HttpStatus.CONFLICT,
-                "DATASOURCE_IN_USE",
-                "数据源仍被 token、endpoint 模板或旧 API Key 引用",
-                null,
-                null,
-                null,
-                Map.of(
-                    "apiTokens", tokens,
-                    "endpointTemplates", templates,
-                    "legacyApiKeys", legacyKeys));
-        }
-        if (repository.deleteById(id) == 0) {
-            throw new ApiException(HttpStatus.NOT_FOUND, "NOT_FOUND", "数据源不存在");
-        }
-        registry.retire(id);
+        registry.withSourceLock(id, () -> {
+            DataSourceRecord existing = findById(id);
+            Set<Long> driverIds = existing.driverId() == null ? Set.of() : Set.of(existing.driverId());
+            registry.withDriverReadLocks(driverIds, () -> {
+                long tokens = repository.countApiTokenRefs(id);
+                long templates = repository.countEndpointTemplateRefs(id);
+                long legacyKeys = repository.countLegacyApiKeyRefs(id);
+                if (tokens > 0 || templates > 0 || legacyKeys > 0) {
+                    throw new ApiException(
+                        HttpStatus.CONFLICT,
+                        "DATASOURCE_IN_USE",
+                        "数据源仍被 token、endpoint 模板或旧 API Key 引用",
+                        null,
+                        null,
+                        null,
+                        Map.of(
+                            "apiTokens", tokens,
+                            "endpointTemplates", templates,
+                            "legacyApiKeys", legacyKeys));
+                }
+                if (repository.deleteById(id) == 0) {
+                    throw new ApiException(HttpStatus.NOT_FOUND, "NOT_FOUND", "数据源不存在");
+                }
+                registry.retire(id);
+                return null;
+            });
+            return null;
+        });
     }
 
     public ConnectionTestResponse testUnsaved(TestConnectionRequest request) {

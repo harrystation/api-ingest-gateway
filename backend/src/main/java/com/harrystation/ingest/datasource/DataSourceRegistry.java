@@ -15,8 +15,10 @@ import java.sql.DatabaseMetaData;
 import java.sql.Driver;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -28,6 +30,10 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.Lock;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
+import java.util.function.Supplier;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 
@@ -37,9 +43,9 @@ public class DataSourceRegistry {
     private final DataSourceRepository repository;
     private final CryptoService cryptoService;
     private final JdbcDriverRegistry driverRegistry;
-    private final Object lifecycleLock = new Object();
-    private final Map<Long, ManagedPool> currentPools = new ConcurrentHashMap<>();
+    private final Map<Long, SourceState> sources = new ConcurrentHashMap<>();
     private final Set<ManagedPool> retiringPools = ConcurrentHashMap.newKeySet();
+    private final Map<Long, ReentrantReadWriteLock> driverLocks = new ConcurrentHashMap<>();
     private final ExecutorService lifecycleExecutor = Executors.newSingleThreadExecutor(runnable -> {
         Thread thread = new Thread(runnable, "ingest-pool-lifecycle");
         thread.setDaemon(true);
@@ -57,32 +63,74 @@ public class DataSourceRegistry {
     }
 
     public Connection getConnection(long id) throws SQLException {
-        DataSourceRecord record = repository.findById(id)
+        DataSourceRecord snapshot = repository.findById(id)
             .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "NOT_FOUND", "数据源不存在"));
-        if (!record.enabled()) {
-            throw new ApiException(HttpStatus.FORBIDDEN, "DATASOURCE_DISABLED", "数据源已停用");
-        }
+        return getConnection(id, snapshot);
+    }
+
+    /**
+     * Package-visible entry point that retains the record snapshot read before
+     * the lifecycle lock. The snapshot is never trusted for publication: the
+     * current row, lifecycle version and driver availability are rechecked
+     * under the per-source lock.
+     */
+    Connection getConnection(long id, DataSourceRecord snapshot) throws SQLException {
+        SourceState state = sourceState(id);
         ManagedPool leasePool;
-        synchronized (lifecycleLock) {
-            ManagedPool existing = currentPools.get(id);
-            if (existing != null && existing.version == record.version()) {
-                leasePool = existing;
-            } else {
-                HikariDataSource candidate;
-                try {
-                    candidate = createPool(record);
-                } catch (RuntimeException ex) {
-                    // Keep the old pool current when the replacement cannot be created.
-                    throw ex;
+        state.lock.lock();
+        try {
+            DataSourceRecord fresh = repository.findById(id).orElse(null);
+            if (fresh == null) {
+                retireCurrentLocked(state);
+                state.deleted = true;
+                if (snapshot != null) {
+                    state.latestVersion = Math.max(state.latestVersion, snapshot.version());
                 }
-                if (existing != null) {
-                    retireLocked(existing);
-                }
-                ManagedPool fresh = new ManagedPool(candidate, driverIdOf(record), record.version());
-                currentPools.put(id, fresh);
-                leasePool = fresh;
+                throw new ApiException(HttpStatus.NOT_FOUND, "NOT_FOUND", "数据源不存在");
             }
-            leasePool.leases.incrementAndGet();
+            if (state.latestVersion > fresh.version()) {
+                throw new ApiException(
+                    HttpStatus.CONFLICT,
+                    "VERSION_CONFLICT",
+                    "数据源版本状态已变化，请重试");
+            }
+            if (!fresh.enabled()) {
+                retireCurrentLocked(state);
+                state.latestVersion = fresh.version();
+                throw new ApiException(HttpStatus.FORBIDDEN, "DATASOURCE_DISABLED", "数据源已停用");
+            }
+
+            List<Lock> driverReadLocks = acquireDriverReadLocks(driverIds(fresh));
+            try {
+                if (fresh.driverId() != null) {
+                    try {
+                        driverRegistry.getDriver(fresh.driverId());
+                    } catch (ApiException ex) {
+                        retireCurrentLocked(state);
+                        state.latestVersion = fresh.version();
+                        throw ex;
+                    }
+                }
+                ManagedPool existing = state.current;
+                if (existing != null && existing.version == fresh.version()) {
+                    leasePool = existing;
+                } else {
+                    HikariDataSource candidate = createPool(fresh);
+                    if (existing != null) {
+                        retirePool(existing);
+                    }
+                    ManagedPool freshPool = new ManagedPool(candidate, driverIdOf(fresh), fresh.version());
+                    state.current = freshPool;
+                    leasePool = freshPool;
+                }
+                leasePool.leases.incrementAndGet();
+                state.latestVersion = fresh.version();
+                state.deleted = false;
+            } finally {
+                releaseDriverLocks(driverReadLocks);
+            }
+        } finally {
+            state.lock.unlock();
         }
 
         Connection connection;
@@ -95,18 +143,72 @@ public class DataSourceRegistry {
         return leasedConnection(connection, leasePool);
     }
 
+    public <T> T withSourceLock(long id, Supplier<T> action) {
+        SourceState state = sourceState(id);
+        state.lock.lock();
+        try {
+            return action.get();
+        } finally {
+            state.lock.unlock();
+        }
+    }
+
+    public <T> T withDriverReadLocks(Collection<Long> ids, Supplier<T> action) {
+        List<Lock> locks = acquireDriverReadLocks(ids);
+        try {
+            return action.get();
+        } finally {
+            releaseDriverLocks(locks);
+        }
+    }
+
+    public void withDriverWriteLock(long driverId, Runnable action) {
+        Lock lock = driverLock(driverId).writeLock();
+        lock.lock();
+        try {
+            action.run();
+        } finally {
+            lock.unlock();
+        }
+    }
+
     public PreparedPool preparePool(DataSourceRecord record) {
-        HikariDataSource candidate = createPool(record, "ingest-ds-" + record.id() + "-candidate-" + UUID.randomUUID());
+        HikariDataSource candidate = createPool(
+            record,
+            "ingest-ds-" + record.id() + "-candidate-" + UUID.randomUUID());
         return new PreparedPool(candidate, driverIdOf(record));
     }
 
     public void activate(long id, PreparedPool prepared, long version) {
-        synchronized (lifecycleLock) {
-            ManagedPool old = currentPools.remove(id);
-            if (old != null) {
-                retireLocked(old);
+        if (prepared == null) {
+            return;
+        }
+        SourceState state = sourceState(id);
+        state.lock.lock();
+        try {
+            if (state.deleted || version <= state.latestVersion) {
+                discard(prepared);
+                return;
             }
-            currentPools.put(id, new ManagedPool(prepared.pool, prepared.driverId, version));
+            List<Lock> driverReadLocks = acquireDriverReadLocks(Set.of(prepared.driverId));
+            try {
+                try {
+                    driverRegistry.getDriver(prepared.driverId);
+                } catch (ApiException ex) {
+                    discard(prepared);
+                    throw ex;
+                }
+                ManagedPool old = state.current;
+                if (old != null) {
+                    retirePool(old);
+                }
+                state.current = new ManagedPool(prepared.pool, prepared.driverId, version);
+                state.latestVersion = version;
+            } finally {
+                releaseDriverLocks(driverReadLocks);
+            }
+        } finally {
+            state.lock.unlock();
         }
     }
 
@@ -117,56 +219,62 @@ public class DataSourceRegistry {
     }
 
     public void retire(long id) {
-        synchronized (lifecycleLock) {
-            ManagedPool old = currentPools.remove(id);
-            if (old != null) {
-                retireLocked(old);
+        SourceState state = sourceState(id);
+        state.lock.lock();
+        try {
+            retireCurrentLocked(state);
+            state.deleted = true;
+        } finally {
+            state.lock.unlock();
+        }
+    }
+
+    public void retireDisabled(long id, long version) {
+        SourceState state = sourceState(id);
+        state.lock.lock();
+        try {
+            if (version < state.latestVersion) {
+                return;
             }
+            retireCurrentLocked(state);
+            state.latestVersion = version;
+        } finally {
+            state.lock.unlock();
         }
     }
 
     public void retireByDriver(long driverId) {
-        synchronized (lifecycleLock) {
-            currentPools.entrySet().removeIf(entry -> {
-                if (entry.getValue().driverId != driverId) {
-                    return false;
-                }
-                retireLocked(entry.getValue());
-                return true;
-            });
+        withDriverWriteLock(driverId, () -> retireByDriverLocked(driverId));
+    }
+
+    /**
+     * Caller must hold the driver's write lock.
+     */
+    public void retireByDriverLocked(long driverId) {
+        for (SourceState state : sources.values()) {
+            ManagedPool current = state.current;
+            if (current != null && current.driverId == driverId) {
+                retirePool(current);
+                state.current = null;
+            }
         }
         evictDriverWhenIdle(driverId);
     }
 
-    public boolean hasPoolsForDriver(long driverId) {
-        synchronized (lifecycleLock) {
-            if (currentPools.values().stream().anyMatch(pool -> pool.driverId == driverId)) {
-                return true;
-            }
-            return retiringPools.stream().anyMatch(pool -> pool.driverId == driverId);
-        }
-    }
-
-    /**
-     * Used by driver deletion. Idle pools close asynchronously, so wait briefly
-     * for that bookkeeping; active leases are never force-closed.
-     */
     public boolean awaitPoolsDrained(long driverId, long timeoutMillis) {
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
         while (true) {
             List<CompletableFuture<Void>> pending = new ArrayList<>();
-            boolean hasCurrent = false;
-            synchronized (lifecycleLock) {
-                hasCurrent = currentPools.values().stream().anyMatch(pool -> pool.driverId == driverId);
-                for (ManagedPool pool : retiringPools) {
-                    if (pool.driverId == driverId) {
-                        pending.add(pool.drained);
-                    }
+            for (SourceState state : sources.values()) {
+                ManagedPool current = state.current;
+                if (current != null && current.driverId == driverId) {
+                    return false;
                 }
             }
-            if (hasCurrent) {
-                retireByDriver(driverId);
-                continue;
+            for (ManagedPool pool : retiringPools) {
+                if (pool.driverId == driverId) {
+                    pending.add(pool.drained);
+                }
             }
             if (pending.isEmpty()) {
                 return true;
@@ -190,11 +298,17 @@ public class DataSourceRegistry {
     }
 
     public boolean hasPool(long id) {
-        return currentPools.containsKey(id);
+        SourceState state = sources.get(id);
+        return state != null && state.current != null;
     }
 
     public int retiredPoolCount() {
         return retiringPools.size();
+    }
+
+    long currentVersion(long id) {
+        SourceState state = sources.get(id);
+        return state == null ? -1L : state.latestVersion;
     }
 
     public ConnectionTestResult testConnection(DataSourceRecord record) {
@@ -229,12 +343,13 @@ public class DataSourceRegistry {
     @PreDestroy
     public void closeAll() {
         List<ManagedPool> toClose = new ArrayList<>();
-        synchronized (lifecycleLock) {
-            toClose.addAll(currentPools.values());
-            currentPools.clear();
-            toClose.addAll(retiringPools);
-            retiringPools.clear();
+        for (SourceState state : sources.values()) {
+            ManagedPool current = state.current;
+            if (current != null) {
+                toClose.add(current);
+            }
         }
+        toClose.addAll(retiringPools);
         for (ManagedPool pool : toClose) {
             pool.pool.close();
         }
@@ -269,15 +384,23 @@ public class DataSourceRegistry {
         return new DriverInstanceDataSource(driver, record.jdbcUrl(), record.username(), password);
     }
 
-    private void retireLocked(ManagedPool pool) {
+    private void retireCurrentLocked(SourceState state) {
+        ManagedPool old = state.current;
+        if (old != null) {
+            retirePool(old);
+            state.current = null;
+        }
+    }
+
+    private void retirePool(ManagedPool pool) {
         if (!pool.retiring) {
             pool.retiring = true;
             retiringPools.add(pool);
         }
-        scheduleCloseIfIdleLocked(pool);
+        scheduleCloseIfIdle(pool);
     }
 
-    private void scheduleCloseIfIdleLocked(ManagedPool pool) {
+    private void scheduleCloseIfIdle(ManagedPool pool) {
         if (pool.retiring && pool.leases.get() == 0 && pool.closing.compareAndSet(false, true)) {
             lifecycleExecutor.execute(() -> {
                 try {
@@ -291,12 +414,8 @@ public class DataSourceRegistry {
     }
 
     private void releaseLease(ManagedPool pool) {
-        synchronized (lifecycleLock) {
-            int remaining = pool.leases.decrementAndGet();
-            if (remaining == 0) {
-                scheduleCloseIfIdleLocked(pool);
-            }
-        }
+        pool.leases.decrementAndGet();
+        scheduleCloseIfIdle(pool);
     }
 
     private Connection leasedConnection(Connection delegate, ManagedPool pool) {
@@ -306,19 +425,7 @@ public class DataSourceRegistry {
             new Class<?>[] {Connection.class},
             (proxy, method, args) -> {
                 String name = method.getName();
-                if ("close".equals(name)) {
-                    if (closed.compareAndSet(false, true)) {
-                        try {
-                            return method.invoke(delegate, args);
-                        } catch (InvocationTargetException ex) {
-                            throw ex.getTargetException();
-                        } finally {
-                            releaseLease(pool);
-                        }
-                    }
-                    return null;
-                }
-                if ("abort".equals(name)) {
+                if ("close".equals(name) || "abort".equals(name)) {
                     if (closed.compareAndSet(false, true)) {
                         try {
                             return method.invoke(delegate, args);
@@ -340,24 +447,58 @@ public class DataSourceRegistry {
 
     private void evictDriverWhenIdle(long driverId) {
         List<CompletableFuture<Void>> pending = new ArrayList<>();
-        boolean hasCurrent = false;
-        synchronized (lifecycleLock) {
-            hasCurrent = currentPools.values().stream().anyMatch(pool -> pool.driverId == driverId);
-            for (ManagedPool pool : retiringPools) {
-                if (pool.driverId == driverId) {
-                    pending.add(pool.drained);
-                }
+        for (SourceState state : sources.values()) {
+            ManagedPool current = state.current;
+            if (current != null && current.driverId == driverId) {
+                // A re-enabled driver already has a new current pool. Do not
+                // evict its loader; a later disable will schedule the drain.
+                return;
             }
         }
-        if (hasCurrent) {
-            return;
+        for (ManagedPool pool : retiringPools) {
+            if (pool.driverId == driverId) {
+                pending.add(pool.drained);
+            }
         }
         if (pending.isEmpty()) {
-            driverRegistry.evictIfDisabled(driverId);
+            withDriverWriteLock(driverId, () -> driverRegistry.evictIfDisabled(driverId));
             return;
         }
         CompletableFuture.allOf(pending.toArray(new CompletableFuture[0]))
             .whenComplete((unused, error) -> evictDriverWhenIdle(driverId));
+    }
+
+    private SourceState sourceState(long id) {
+        return sources.computeIfAbsent(id, ignored -> new SourceState());
+    }
+
+    private ReentrantReadWriteLock driverLock(long driverId) {
+        return driverLocks.computeIfAbsent(driverId, ignored -> new ReentrantReadWriteLock());
+    }
+
+    private List<Lock> acquireDriverReadLocks(Collection<Long> driverIds) {
+        List<Long> sortedIds = driverIds.stream()
+            .filter(Objects::nonNull)
+            .distinct()
+            .sorted()
+            .toList();
+        List<Lock> locks = new ArrayList<>(sortedIds.size());
+        for (Long driverId : sortedIds) {
+            Lock lock = driverLock(driverId).readLock();
+            lock.lock();
+            locks.add(lock);
+        }
+        return locks;
+    }
+
+    private void releaseDriverLocks(List<Lock> locks) {
+        for (int i = locks.size() - 1; i >= 0; i--) {
+            locks.get(i).unlock();
+        }
+    }
+
+    private static Set<Long> driverIds(DataSourceRecord record) {
+        return record.driverId() == null ? Set.of() : Set.of(record.driverId());
     }
 
     private static long driverIdOf(DataSourceRecord record) {
@@ -378,6 +519,13 @@ public class DataSourceRegistry {
         }
     }
 
+    private static final class SourceState {
+        private final ReentrantLock lock = new ReentrantLock();
+        private volatile ManagedPool current;
+        private volatile long latestVersion = -1L;
+        private volatile boolean deleted;
+    }
+
     private static final class ManagedPool {
         private final HikariDataSource pool;
         private final long driverId;
@@ -385,7 +533,7 @@ public class DataSourceRegistry {
         private final AtomicInteger leases = new AtomicInteger();
         private final AtomicBoolean closing = new AtomicBoolean(false);
         private final CompletableFuture<Void> drained = new CompletableFuture<>();
-        private boolean retiring;
+        private volatile boolean retiring;
 
         private ManagedPool(HikariDataSource pool, long driverId, long version) {
             this.pool = pool;
