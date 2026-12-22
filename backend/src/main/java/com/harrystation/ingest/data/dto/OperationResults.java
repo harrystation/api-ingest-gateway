@@ -8,6 +8,12 @@ public final class OperationResults {
     private OperationResults() {
     }
 
+    public interface OperationResult {
+        String operation();
+
+        String table();
+    }
+
     public record InsertResult(
         String operation,
         String table,
@@ -15,7 +21,7 @@ public final class OperationResults {
         Long affectedRows,
         Boolean affectedRowsReliable,
         boolean transactional
-    ) {
+    ) implements OperationResult {
     }
 
     public record SelectResult(
@@ -24,7 +30,7 @@ public final class OperationResults {
         List<Map<String, Object>> rows,
         int returnedRows,
         boolean truncated
-    ) {
+    ) implements OperationResult {
     }
 
     public record MutationResult(
@@ -33,6 +39,6 @@ public final class OperationResults {
         Long affectedRows,
         Boolean affectedRowsReliable,
         boolean transactional
-    ) {
+    ) implements OperationResult {
     }
 }

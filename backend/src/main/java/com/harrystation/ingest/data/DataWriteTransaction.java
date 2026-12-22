@@ -11,7 +11,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
 /**
- * Applies the data source write policy to one insert request. The policy is a
+ * Applies the data source write policy to one write request. The policy is a
  * declared atomicity contract, not a claim that the gateway can prove every
  * table engine supports transactions. A REQUIRED data source whose JDBC driver
  * cannot provide transactions is rejected before writing.
@@ -34,6 +34,19 @@ public class DataWriteTransaction {
         return executeTransactional(connection, work);
     }
 
+    /**
+     * One conditional UPDATE/DELETE statement is a single DML for the
+     * non-transactional policy even when the database reports many affected
+     * rows. rowCount here is statement count, not INSERT batch size.
+     */
+    public <T> WriteOutcome<T> executeSingleDml(
+        Connection connection,
+        DataSourceRecord dataSource,
+        WriteWork<T> work
+    ) {
+        return execute(connection, dataSource, 1, work);
+    }
+
     private <T> WriteOutcome<T> executeNonTransactional(
         Connection connection,
         int rowCount,
@@ -43,7 +56,7 @@ public class DataWriteTransaction {
             throw new ApiException(
                 HttpStatus.UNPROCESSABLE_ENTITY,
                 "ATOMIC_BATCH_UNSUPPORTED",
-                "非事务模式每请求只允许单行 INSERT");
+                "非事务模式每请求只允许一条 DML，多行 INSERT 不支持");
         }
         try {
             if (!connection.getAutoCommit()) {

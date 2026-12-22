@@ -33,9 +33,13 @@ public class DataProcessingService {
     private final InputPluginRegistry pluginRegistry;
     private final DataSourceRegistry dataSourceRegistry;
     private final PhysicalTableResolver tableResolver;
-    private final InsertRequestValidator requestValidator;
+    private final InsertRequestValidator insertRequestValidator;
+    private final CrudRequestValidator crudRequestValidator;
     private final DataWriteTransaction writeTransaction;
     private final InsertSqlWriter insertWriter;
+    private final SelectSqlExecutor selectExecutor;
+    private final MutationSqlExecutor mutationExecutor;
+    private final ResponseSizeGuard responseSizeGuard;
     private final DataCallLogRepository callLogRepository;
 
     public DataProcessingService(
@@ -44,9 +48,13 @@ public class DataProcessingService {
         InputPluginRegistry pluginRegistry,
         DataSourceRegistry dataSourceRegistry,
         PhysicalTableResolver tableResolver,
-        InsertRequestValidator requestValidator,
+        InsertRequestValidator insertRequestValidator,
+        CrudRequestValidator crudRequestValidator,
         DataWriteTransaction writeTransaction,
         InsertSqlWriter insertWriter,
+        SelectSqlExecutor selectExecutor,
+        MutationSqlExecutor mutationExecutor,
+        ResponseSizeGuard responseSizeGuard,
         DataCallLogRepository callLogRepository
     ) {
         this.tokenAuthenticator = tokenAuthenticator;
@@ -54,13 +62,17 @@ public class DataProcessingService {
         this.pluginRegistry = pluginRegistry;
         this.dataSourceRegistry = dataSourceRegistry;
         this.tableResolver = tableResolver;
-        this.requestValidator = requestValidator;
+        this.insertRequestValidator = insertRequestValidator;
+        this.crudRequestValidator = crudRequestValidator;
         this.writeTransaction = writeTransaction;
         this.insertWriter = insertWriter;
+        this.selectExecutor = selectExecutor;
+        this.mutationExecutor = mutationExecutor;
+        this.responseSizeGuard = responseSizeGuard;
         this.callLogRepository = callLogRepository;
     }
 
-    public OperationResults.InsertResult process(
+    public OperationResults.OperationResult process(
         DataTaskContext context,
         AtomicReference<String> requestIdRef
     ) {
@@ -70,6 +82,7 @@ public class DataProcessingService {
         String operation = null;
         String tableName = null;
         Integer inputRows = null;
+        Integer returnedRows = null;
         Long affectedRows = null;
         Boolean affectedRowsReliable = null;
         Boolean transactional = null;
@@ -91,16 +104,17 @@ public class DataProcessingService {
             if (request.operation() == null) {
                 throw validation("operation 不能为空");
             }
-            if (request.operation() != DataOperation.INSERT) {
-                throw new ApiException(
-                    HttpStatus.UNPROCESSABLE_ENTITY,
-                    "CAPABILITY_UNSUPPORTED",
-                    "当前仅支持 INSERT");
+            tableName = request.table() == null ? null : request.table().trim();
+            switch (request.operation()) {
+                case INSERT -> {
+                    insertRequestValidator.validateInsertShape(request);
+                    inputRows = request.rows().size();
+                }
+                case SELECT -> crudRequestValidator.validateSelectShape(request);
+                case UPDATE -> crudRequestValidator.validateUpdateShape(request);
+                case DELETE -> crudRequestValidator.validateDeleteShape(request);
             }
-            requestValidator.validateInsertShape(request);
-            inputRows = request.rows().size();
-            tableName = request.table().trim();
-            scopeService.requireOperation(token, DataOperation.INSERT);
+            scopeService.requireOperation(token, request.operation());
             DataSourceRecord dataSource = scopeService.requireDataSource(token);
 
             Connection connection = null;
@@ -127,30 +141,79 @@ public class DataProcessingService {
                     new TableIdentity(request.catalog(), request.schema(), request.table()),
                     "Token 未授权该表",
                     false);
-                TableTransactionSupport.require(connection, dataSource, table);
+                if (request.operation() != DataOperation.SELECT) {
+                    TableTransactionSupport.require(connection, dataSource, table);
+                }
                 tableName = table.table();
-                ValidatedInsert validated = requestValidator.validateAndBind(request, table, dataSource);
-                inputRows = validated.rows().size();
-                DataWriteTransaction.WriteOutcome<InsertWriteResult> outcome = writeTransaction.execute(
-                    connection,
-                    dataSource,
-                    validated.rows().size(),
-                    writeConnection -> insertWriter.write(
-                        writeConnection,
-                        table,
-                        validated.columns(),
-                        validated.rows()));
-                InsertWriteResult result = outcome.value();
-                affectedRows = result.affectedRows();
-                affectedRowsReliable = result.affectedRowsReliable();
-                transactional = outcome.transactional();
-                return new OperationResults.InsertResult(
-                    "INSERT",
-                    table.table(),
-                    inputRows,
-                    affectedRows,
-                    affectedRowsReliable,
-                    transactional);
+                OperationResults.OperationResult result = switch (request.operation()) {
+                    case INSERT -> {
+                        ValidatedInsert validated = insertRequestValidator.validateAndBind(
+                            request, table, dataSource);
+                        inputRows = validated.rows().size();
+                        DataWriteTransaction.WriteOutcome<InsertWriteResult> outcome = writeTransaction.execute(
+                            connection,
+                            dataSource,
+                            validated.rows().size(),
+                            writeConnection -> insertWriter.write(
+                                writeConnection,
+                                table,
+                                validated.columns(),
+                                validated.rows()));
+                        InsertWriteResult insertResult = outcome.value();
+                        affectedRows = insertResult.affectedRows();
+                        affectedRowsReliable = insertResult.affectedRowsReliable();
+                        transactional = outcome.transactional();
+                        yield new OperationResults.InsertResult(
+                            "INSERT",
+                            table.table(),
+                            inputRows,
+                            affectedRows,
+                            affectedRowsReliable,
+                            transactional);
+                    }
+                    case SELECT -> {
+                        SelectPlan plan = crudRequestValidator.validateSelect(request, table, dataSource);
+                        OperationResults.SelectResult selectResult = selectExecutor.execute(connection, table, plan);
+                        responseSizeGuard.ensureSelectResponse(context.traceId(), requestId, selectResult);
+                        returnedRows = selectResult.returnedRows();
+                        yield selectResult;
+                    }
+                    case UPDATE -> {
+                        UpdatePlan plan = crudRequestValidator.validateUpdate(request, table, dataSource);
+                        DataWriteTransaction.WriteOutcome<MutationWriteResult> outcome = writeTransaction.executeSingleDml(
+                            connection,
+                            dataSource,
+                            writeConnection -> mutationExecutor.update(writeConnection, table, plan));
+                        MutationWriteResult mutationResult = outcome.value();
+                        affectedRows = mutationResult.affectedRows();
+                        affectedRowsReliable = mutationResult.affectedRowsReliable();
+                        transactional = outcome.transactional();
+                        yield new OperationResults.MutationResult(
+                            "UPDATE",
+                            table.table(),
+                            affectedRows,
+                            affectedRowsReliable,
+                            transactional);
+                    }
+                    case DELETE -> {
+                        DeletePlan plan = crudRequestValidator.validateDelete(request, table, dataSource);
+                        DataWriteTransaction.WriteOutcome<MutationWriteResult> outcome = writeTransaction.executeSingleDml(
+                            connection,
+                            dataSource,
+                            writeConnection -> mutationExecutor.delete(writeConnection, table, plan));
+                        MutationWriteResult mutationResult = outcome.value();
+                        affectedRows = mutationResult.affectedRows();
+                        affectedRowsReliable = mutationResult.affectedRowsReliable();
+                        transactional = outcome.transactional();
+                        yield new OperationResults.MutationResult(
+                            "DELETE",
+                            table.table(),
+                            affectedRows,
+                            affectedRowsReliable,
+                            transactional);
+                    }
+                };
+                return result;
             } finally {
                 closeQuietly(connection, context.traceId());
             }
@@ -173,6 +236,7 @@ public class DataProcessingService {
                 operation,
                 tableName,
                 inputRows,
+                returnedRows,
                 affectedRows,
                 affectedRowsReliable,
                 transactional,
@@ -199,6 +263,7 @@ public class DataProcessingService {
         String operation,
         String tableName,
         Integer inputRows,
+        Integer returnedRows,
         Long affectedRows,
         Boolean affectedRowsReliable,
         Boolean transactional,
@@ -220,7 +285,7 @@ public class DataProcessingService {
                 truncate(operation, 16),
                 failure == null ? "SUCCESS" : "FAILED",
                 inputRows,
-                null,
+                returnedRows,
                 affectedRows == null ? null : Math.toIntExact(affectedRows),
                 affectedRowsReliable,
                 transactional,

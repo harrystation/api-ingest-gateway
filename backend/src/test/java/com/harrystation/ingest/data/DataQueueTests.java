@@ -201,6 +201,114 @@ class DataQueueTests {
     }
 
     @Test
+    void queuedUpdateRejectsRevokedToken() throws Exception {
+        Target target = newTarget();
+        long dataSourceId = createDataSource(target);
+        insertRow(target, "queued-update", 1);
+        CreatedToken token = createToken(dataSourceId, List.of(DataOperation.UPDATE));
+        AtomicReference<Runnable> queued = new AtomicReference<>();
+        doAnswer(invocation -> {
+            queued.set(invocation.getArgument(0));
+            return null;
+        }).when(executionPool).execute(any(Runnable.class));
+        String body = """
+            {"operation":"UPDATE","table":"AI_SCORE","values":{"USER_ID":2},
+             "where":[{"column":"CODE","op":"eq","value":"queued-update"}]}
+            """;
+
+        MvcResult initial = mockMvc.perform(post("/api/v1/data")
+                .header("Authorization", "Bearer " + token.raw())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(body))
+            .andExpect(request().asyncStarted())
+            .andReturn();
+        assertNotNull(queued.get());
+
+        tokenService.revoke(token.id());
+        queued.get().run();
+
+        mockMvc.perform(asyncDispatch(initial))
+            .andExpect(status().isUnauthorized())
+            .andExpect(jsonPath("$.code").value("UNAUTHENTICATED"));
+        assertEquals(1L, userId(target, "queued-update"));
+    }
+
+    @Test
+    void queuedUpdateRechecksChangedOperationScope() throws Exception {
+        Target target = newTarget();
+        long dataSourceId = createDataSource(target);
+        insertRow(target, "queued-update", 1);
+        CreatedToken token = createToken(dataSourceId, List.of(DataOperation.UPDATE));
+        AtomicReference<Runnable> queued = new AtomicReference<>();
+        doAnswer(invocation -> {
+            queued.set(invocation.getArgument(0));
+            return null;
+        }).when(executionPool).execute(any(Runnable.class));
+        String body = """
+            {"operation":"UPDATE","table":"AI_SCORE","values":{"USER_ID":2},
+             "where":[{"column":"CODE","op":"eq","value":"queued-update"}]}
+            """;
+
+        MvcResult initial = mockMvc.perform(post("/api/v1/data")
+                .header("Authorization", "Bearer " + token.raw())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(body))
+            .andExpect(request().asyncStarted())
+            .andReturn();
+        assertNotNull(queued.get());
+
+        tokenService.update(token.id(), new ApiTokenRequest(
+            token.name(),
+            dataSourceId,
+            "json",
+            List.of(new TableIdentity(null, null, "AI_SCORE")),
+            List.of(DataOperation.SELECT),
+            true,
+            null));
+        queued.get().run();
+
+        mockMvc.perform(asyncDispatch(initial))
+            .andExpect(status().isForbidden())
+            .andExpect(jsonPath("$.code").value("FORBIDDEN"));
+        assertEquals(1L, userId(target, "queued-update"));
+    }
+
+    @Test
+    void timedOutQueuedUpdateCannotWriteAfterWorkerResumes() throws Exception {
+        Target target = newTarget();
+        long dataSourceId = createDataSource(target);
+        insertRow(target, "queued-update", 1);
+        CreatedToken token = createToken(dataSourceId, List.of(DataOperation.UPDATE));
+        AtomicReference<Runnable> queued = new AtomicReference<>();
+        doAnswer(invocation -> {
+            queued.set(invocation.getArgument(0));
+            return null;
+        }).when(executionPool).execute(any(Runnable.class));
+        String body = """
+            {"operation":"UPDATE","table":"AI_SCORE","values":{"USER_ID":2},
+             "where":[{"column":"CODE","op":"eq","value":"queued-update"}]}
+            """;
+
+        MvcResult initial = mockMvc.perform(post("/api/v1/data")
+                .header("Authorization", "Bearer " + token.raw())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(body))
+            .andExpect(request().asyncStarted())
+            .andReturn();
+        assertNotNull(queued.get());
+        var async = (org.springframework.mock.web.MockAsyncContext) initial.getRequest().getAsyncContext();
+        for (var listener : async.getListeners()) {
+            listener.onTimeout(new jakarta.servlet.AsyncEvent(async));
+        }
+        queued.get().run();
+
+        mockMvc.perform(asyncDispatch(initial))
+            .andExpect(status().isGatewayTimeout())
+            .andExpect(jsonPath("$.code").value("TARGET_TIMEOUT"));
+        assertEquals(1L, userId(target, "queued-update"));
+    }
+
+    @Test
     void abortedManagedConnectionIsEvictedWithoutCommittingWork() throws Exception {
         Target target=newTarget(); long id=createDataSource(target);
         Connection broken=managedSources.getConnection(id);
@@ -217,13 +325,17 @@ class DataQueueTests {
     }
 
     private CreatedToken createToken(long dataSourceId) {
+        return createToken(dataSourceId, List.of(DataOperation.INSERT));
+    }
+
+    private CreatedToken createToken(long dataSourceId, List<DataOperation> operations) {
         String name = "data-queue-" + UUID.randomUUID();
         ApiTokenSecretResponse created = tokenService.create(new ApiTokenRequest(
             name,
             dataSourceId,
             "json",
             List.of(new TableIdentity(null, null, "AI_SCORE")),
-            List.of(DataOperation.INSERT),
+            operations,
             true,
             null));
         return new CreatedToken(name, created.token(), Long.parseLong(created.tokenInfo().id()));
@@ -265,6 +377,28 @@ class DataQueueTests {
                 """);
         }
         return new Target(url);
+    }
+
+    private static void insertRow(Target target, String code, long userId) throws Exception {
+        try (Connection connection = DriverManager.getConnection(target.url(), "sa", "");
+             java.sql.PreparedStatement statement = connection.prepareStatement(
+                 "INSERT INTO AI_SCORE (CODE, USER_ID) VALUES (?, ?)")) {
+            statement.setString(1, code);
+            statement.setLong(2, userId);
+            statement.executeUpdate();
+        }
+    }
+
+    private static long userId(Target target, String code) throws Exception {
+        try (Connection connection = DriverManager.getConnection(target.url(), "sa", "");
+             java.sql.PreparedStatement statement = connection.prepareStatement(
+                 "SELECT USER_ID FROM AI_SCORE WHERE CODE = ?")) {
+            statement.setString(1, code);
+            try (ResultSet result = statement.executeQuery()) {
+                result.next();
+                return result.getLong(1);
+            }
+        }
     }
 
     private static int rowCount(Target target) throws Exception {

@@ -1,6 +1,6 @@
 # ai-ingest-gateway V1.1 接口契约（第 1 步冻结稿）
 
-状态：Step 1 冻结。后续实现（Step 2–8）以此为准；如必须修改，先记录契约变更再改代码。Step 4 已按本契约实现 JSON + INSERT 最小链路，实现边界和验证记录见 [docs/STEP4_ACCEPTANCE.md](STEP4_ACCEPTANCE.md)。
+状态：Step 1 冻结。后续实现（Step 2–8）以此为准；如必须修改，先记录契约变更再改代码。Step 5 已按本契约实现 JSON 的 INSERT/SELECT/UPDATE/DELETE 完整基础 CRUD；Step 4 最小链路及 review 修复见 [docs/STEP4_ACCEPTANCE.md](STEP4_ACCEPTANCE.md) 和 [docs/STEP4_REVIEW_FIXES.md](STEP4_REVIEW_FIXES.md)，Step 5 交付记录见 [docs/STEP5_ACCEPTANCE.md](STEP5_ACCEPTANCE.md)。
 架构基线：[docs/ARCHITECTURE_BLUEPRINT.md](ARCHITECTURE_BLUEPRINT.md)  
 DTO 代码目录：`backend/src/main/java/com/harrystation/ingest/data/dto/`  
 Step 2 驱动/数据源管理接口：[docs/DRIVER_DATASOURCE_API.md](DRIVER_DATASOURCE_API.md)
@@ -157,6 +157,9 @@ Step 4 的 JSON 输入插件必须复用 `com.harrystation.ingest.data.parse.Dat
 }
 ```
 
+- SELECT 按真实列类型显式转换：BIGINT、DECIMAL/NUMERIC 序列化为 JSON 字符串；日期时间使用 ISO 字符串；二进制、LOB 和复杂类型返回 422 `TYPE_UNSUPPORTED`。
+- SELECT 读取 `limit+1` 行判断 `truncated`；查询结果或加上统一响应外壳后的 JSON 超过 `data.select.max-response-bytes` 时返回完整错误 422 `RESPONSE_TOO_LARGE`，不输出半截 JSON。
+
 ### UPDATE / DELETE
 
 ```json
@@ -209,7 +212,7 @@ DELETE 的 `operation` 为 `DELETE`。写操作为 0 行受影响时仍为成功
 | 404 | `NOT_FOUND` | 有效认证上下文下的对象不存在 |
 | 409 | `VERSION_CONFLICT` / `TOKEN_CONFIG_CHANGED` / `TARGET_CONSTRAINT_VIOLATION` / `TARGET_DEADLOCK` | 版本/绑定配置冲突、约束、死锁 |
 | 413/415 | `PAYLOAD_TOO_LARGE` / `UNSUPPORTED_MEDIA_TYPE` | 大小、Content-Type 与插件不匹配 |
-| 422 | `TRANSACTION_UNSUPPORTED` / `ATOMIC_BATCH_UNSUPPORTED` / `TYPE_UNSUPPORTED` / `CAPABILITY_UNSUPPORTED` / `IDENTIFIER_UNSUPPORTED` / `METADATA_READ_FAILED` | 能力/类型/策略/目标标识或元数据不支持 |
+| 422 | `TRANSACTION_UNSUPPORTED` / `ATOMIC_BATCH_UNSUPPORTED` / `TYPE_UNSUPPORTED` / `CAPABILITY_UNSUPPORTED` / `IDENTIFIER_UNSUPPORTED` / `METADATA_READ_FAILED` / `RESPONSE_TOO_LARGE` | 能力/类型/策略/目标标识/元数据/响应大小不支持 |
 | 429 | `LOGIN_LOCKED` / `DATA_INTAKE_BUSY` / `DATA_INTAKE_MEMORY_LIMIT` / `DATA_QUEUE_FULL` / `DATA_QUEUE_TIMEOUT` / `DATA_QUEUE_MEMORY_LIMIT` | 登录锁定或接收/排队容量不足；附 Retry-After |
 | 502 | `TARGET_SQL_ERROR` | 其他目标数据库错误 |
 | 503 | `DATASOURCE_UNAVAILABLE` / `CONNECTION_POOL_TIMEOUT` / `SERVICE_DRAINING` / `TARGET_RESULT_UNCERTAIN` | 不可用、容量、提交结果不确定 |
@@ -220,7 +223,7 @@ DELETE 的 `operation` 为 `DELETE`。写操作为 0 行受影响时仍为成功
 
 - 机器 token 绑定：`data_source_id`、`input_plugin_code`（默认 `json`）、`allowed_tables`、`allowed_operations`、启用状态、可选过期时间；可记录 `source_endpoint_template_id`。
 - `allowed_tables` 使用结构化身份 `{catalog, schema, table}`：省略或空白 catalog/schema 归一化为 `null`；数据库对象匹配按目标驱动的大小写规则进行，不使用通配符，同名表不会因省略 schema 而扩大权限。
-- Step 4 执行链：授权表和请求表先由 `PhysicalTableResolver` 解析到同一个真实物理对象（catalog/schema/table 与驱动标识符规则），授权核对通过后才使用该对象的实际标识符生成 SQL。授权检查与执行不使用两套默认 catalog/schema 解析结果。工作线程在排队后重新读取 token 的启用、过期、撤销、允许表和允许操作；数据源或输入插件绑定变化时返回 409 `TOKEN_CONFIG_CHANGED`，避免沿用旧绑定。
+- Step 4/5 执行链：授权表和请求表先由 `PhysicalTableResolver` 解析到同一个真实物理对象（catalog/schema/table 与驱动标识符规则），授权核对通过后才使用该对象的实际标识符生成 SQL。授权检查与执行不使用两套默认 catalog/schema 解析结果。工作线程在排队后重新读取 token 的启用、过期、撤销、允许表和允许操作；数据源或输入插件绑定变化时返回 409 `TOKEN_CONFIG_CHANGED`，避免沿用旧绑定。
 - 服务在认证 token 后选择插件；客户端不能通过请求参数或请求头切换插件。
 - Content-Type 必须与所选插件声明匹配；JSON 首版只接受 `application/json`，不匹配返回 415。
 - endpoint 是可选的配置模板：创建 token 时从 endpoint 复制输入插件、数据源、允许表和允许操作；token 可独立编辑；运行期只以 token 为准；修改 endpoint 不会自动改变已发 token。

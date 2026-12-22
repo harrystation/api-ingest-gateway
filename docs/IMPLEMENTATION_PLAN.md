@@ -12,8 +12,8 @@ Step 2 管理接口：[docs/DRIVER_DATASOURCE_API.md](DRIVER_DATASOURCE_API.md)
 | 1 | 基线与契约 | 已完成（已 review） |
 | 2 | 驱动与数据源 | 已完成（已 review） |
 | 3 | 登录与 token | 已完成（已 review） |
-| 4 | JSON + INSERT 最小链路 | 已完成，待 review |
-| 5 | 完整 CRUD | 未开始 |
+| 4 | JSON + INSERT 最小链路 | 已完成（已 review） |
+| 5 | 完整 CRUD | 已完成，待 review |
 | 6 | 完整并发控制 | 未开始 |
 | 7 | 后台与运行管理 | 未开始 |
 | 8 | 集成与故障验收 | 未开始 |
@@ -71,9 +71,11 @@ Step 2 管理接口：[docs/DRIVER_DATASOURCE_API.md](DRIVER_DATASOURCE_API.md)
 
 > **Step 3 状态（review 通过）**：登录、注册开关、首次改密、JWT/refresh 会话、登录失败锁定、机器 Token 管理和可复用 Token 认证/作用域服务、OpenAPI、管理前端恢复已完成。refresh 事务/并发/重放/改密与停用竞态、最后管理员并发保护、前端会话代次、旧 refresh 响应隔离和 Cookie 写入串行化已补齐测试；真实前端联调记录和测试命令见 [docs/STEP3_ACCEPTANCE.md](STEP3_ACCEPTANCE.md)。endpoint 模板在本步按“可选”未实现，留在后续配置/管理页面步骤。
 >
-> **Step 4 状态（待 review）**：JSON 输入插件、工作线程解析、独立有界执行池和 `DeferredResult`、真实物理表解析/授权、严格 INSERT 校验与参数化写入、事务策略、`data_call_log` 和旧 `/api/insert` 适配已完成；测试与边界记录见 [docs/STEP4_ACCEPTANCE.md](STEP4_ACCEPTANCE.md)。本步仅实现 INSERT；排队超时/取消、单源并发限制、接收/排队内存预算、元数据缓存和优雅停机留在第 6 步，完整 CRUD 留在第 5 步。
+> **Step 4 状态（review 通过）**：JSON 输入插件、工作线程解析、独立有界执行池和 `DeferredResult`、真实物理表解析/授权、严格 INSERT 校验与参数化写入、事务策略、`data_call_log` 和旧 `/api/insert` 适配已完成；测试与边界记录见 [docs/STEP4_ACCEPTANCE.md](STEP4_ACCEPTANCE.md)，review 修复见 [docs/STEP4_REVIEW_FIXES.md](STEP4_REVIEW_FIXES.md)。排队超时/取消、单源并发限制、接收/排队内存预算、元数据缓存和优雅停机留在第 6 步。
 >
-> **第 4 步执行边界已落地**：`PhysicalTableResolver` 先按驱动元数据规则把 token 允许表和请求表解析到同一个真实物理对象，核对授权后使用该对象生成 SQL；排队期间不持有目标 JDBC 连接，工作线程在获准执行和排队后重查 token 状态、允许表/操作及数据源/插件绑定。
+> **Step 5 状态（待 review）**：在共享 `/api/v1/data`、JSON 插件、Token 认证、物理表授权、有界执行池和异步取消保护上实现 SELECT/UPDATE/DELETE 基础 CRUD；SELECT 显式列、简单 AND where、默认 100/最大 1000 的 limit、`limit+1` 截断、类型转换和响应大小限制；UPDATE/DELETE 非空 where、主键/生成列保护、参数化条件与更新值、0 行成功、事务/非事务策略；四类操作写入 `data_call_log`。H2 全量测试与隔离真实 MySQL 验证记录见 [docs/STEP5_ACCEPTANCE.md](STEP5_ACCEPTANCE.md)。分页、排序、聚合、JOIN、复杂 DSL、字段级权限和资源权限不提前实现；第 6 步继续负责公平调度、独立排队超时、内存预算、执行中取消、动态调整与优雅停机。
+>
+> **第 4/5 步执行边界已落地**：`PhysicalTableResolver` 先按驱动元数据规则把 token 允许表和请求表解析到同一个真实物理对象，核对授权后使用该对象生成 SQL；排队期间不持有目标 JDBC 连接，工作线程在获准执行和排队后重查 token 状态、允许表/操作及数据源/插件绑定。
 
 ## 后续非阻塞改进
 

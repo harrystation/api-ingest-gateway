@@ -92,7 +92,22 @@ public class PhysicalTableResolver {
             qualifiedTableSql,
             quote,
             snapshot.mode,
-            columns);
+            columns,
+            loadPrimaryKeys(metaData, table));
+    }
+
+    private Set<String> loadPrimaryKeys(DatabaseMetaData metaData, TableRef table) throws SQLException {
+        Set<String> primaryKeys = new HashSet<>();
+        try (ResultSet rs = metaData.getPrimaryKeys(table.catalog, table.schema, table.table)) {
+            while (rs.next()) {
+                if (Objects.equals(table.catalog, rs.getString("TABLE_CAT"))
+                    && Objects.equals(table.schema, rs.getString("TABLE_SCHEM"))
+                    && Objects.equals(table.table, rs.getString("TABLE_NAME"))) {
+                    primaryKeys.add(rs.getString("COLUMN_NAME"));
+                }
+            }
+        }
+        return primaryKeys;
     }
 
     private List<ColumnMetadata> loadColumns(DatabaseMetaData metaData, TableRef table) throws SQLException {

@@ -1,20 +1,21 @@
 openapi: 3.0.3
 info:
   title: AI Ingest Gateway API
-  version: 0.4.0
+  version: 0.5.0
   description: |
-    Step 4 contract for machine-token data execution, admin authentication, users, tokens and data sources.
+    Step 5 contract for machine-token data execution, admin authentication, users, tokens and data sources.
 
-    Implemented in Step 4:
-    - `POST /api/v1/data` JSON + INSERT for the built-in `json` input plugin
-    - Bounded data execution pool + `DeferredResult`; simple queue-capacity rejection
+    Implemented in Step 5:
+    - `POST /api/v1/data` JSON input plugin with INSERT, SELECT, UPDATE and DELETE
+    - SELECT explicit columns, simple AND where, default/max limit, limit+1 truncation and bounded results
+    - UPDATE/DELETE non-empty where, parameterized values/conditions and affected-row reliability
+    - Bounded data execution pool + `DeferredResult`; simple queue-capacity rejection and queued cancellation
     - Worker-thread JSON parsing, physical table resolution/authorization and parameterized SQL
-    - Transaction policy, affected-row reliability and `data_call_log` recording
-    - Legacy `POST /api/insert` adapted to the shared execution pool, authorization and metadata path
+    - Transaction policy, result-type conversion, `data_call_log` and legacy `/api/insert` adaptation
 
     Still planned:
-    - SELECT/UPDATE/DELETE are Step 5 and return 422 `CAPABILITY_UNSUPPORTED` in Step 4.
-    - Queue-timeout/cancellation, per-source concurrency and backend management features are Step 6/7.
+    - Queue-timeout, per-source concurrency, queue memory budgets and graceful drain are Step 6.
+    - Backend management pages, call-log UI and cleanup tasks are Step 7.
 
     Legacy compatibility:
     - `POST /api/insert`, `/api/admin/api-keys` and their numeric error contract remain available.
@@ -962,14 +963,16 @@ paths:
   /api/v1/data:
     post:
       tags: [DataAPI]
-      summary: 'Unified data API (Step 4: INSERT only)'
+      summary: 'Unified data API (Step 5: INSERT/SELECT/UPDATE/DELETE)'
       description: |
-        Requires a machine token (not an administrator access JWT). Step 4 implements the JSON input
-        plugin and INSERT only. JSON parsing, physical table authorization and SQL execution run in
-        the bounded data worker pool; the HTTP response is completed through `DeferredResult`.
-        SELECT/UPDATE/DELETE return 422 `CAPABILITY_UNSUPPORTED` until Step 5. Queue-capacity
-        rejection returns 429 `DATA_QUEUE_FULL` with `Retry-After`.
-      x-implementation-status: implemented-insert-only
+        Requires a machine token (not an administrator access JWT). Step 5 implements the JSON input
+        plugin for INSERT, SELECT, UPDATE and DELETE. SELECT requires explicit columns, supports a
+        simple AND where, reads limit+1 rows to report truncation and rejects responses above
+        `data.select.max-response-bytes`. UPDATE/DELETE require non-empty where and use parameterized
+        values/conditions. JSON parsing, physical table authorization and SQL execution run in the
+        bounded data worker pool; the HTTP response is completed through `DeferredResult`. Queue
+        capacity rejection returns 429 `DATA_QUEUE_FULL` with `Retry-After`.
+      x-implementation-status: implemented
       security:
         - machineBearer: []
       requestBody:
@@ -980,11 +983,11 @@ paths:
               $ref: '#/components/schemas/DataRequest'
       responses:
         '200':
-          description: INSERT succeeded
+          description: Operation succeeded
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApiInsertResponse'
+                $ref: '#/components/schemas/ApiDataResponse'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -1128,7 +1131,7 @@ components:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
     UnprocessableEntity:
-      description: Capability, target type, metadata or transaction policy unsupported
+      description: Capability, target type, metadata, transaction policy or response-size limit rejected
       content:
         application/json:
           schema:
@@ -1751,7 +1754,7 @@ components:
 
     DataRequest:
       type: object
-      description: Frozen request DTO. Step 4 accepts INSERT operations only; the parser still recognizes the frozen SELECT/UPDATE/DELETE fields.
+      description: Frozen request DTO. Step 5 accepts INSERT, SELECT, UPDATE and DELETE; operation-specific fields are validated by the shared worker pipeline.
       properties:
         requestId:
           type: string
@@ -1787,7 +1790,7 @@ components:
 
     InsertResult:
       type: object
-      description: Step 4 INSERT result. affectedRows is null when the driver reports SUCCESS_NO_INFO.
+      description: INSERT result. affectedRows is null when the driver reports SUCCESS_NO_INFO.
       properties:
         operation:
           type: string
@@ -1805,26 +1808,47 @@ components:
         transactional:
           type: boolean
 
-    ApiInsertResponse:
+    SelectResult:
       type: object
-      description: Step 4 machine-token INSERT response.
+      description: SELECT result. BIGINT and DECIMAL/NUMERIC values are serialized as strings.
       properties:
-        code:
+        operation:
           type: string
-          example: OK
-        message:
+          enum: [SELECT]
+        table:
           type: string
-          example: ok
-        traceId:
+          description: Actual table name resolved from target database metadata.
+        rows:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+        returnedRows:
+          type: integer
+        truncated:
+          type: boolean
+
+    MutationResult:
+      type: object
+      description: UPDATE/DELETE result. Zero affected rows is still a successful response.
+      properties:
+        operation:
           type: string
-        requestId:
+          enum: [UPDATE, DELETE]
+        table:
           type: string
-        data:
-          $ref: '#/components/schemas/InsertResult'
+          description: Actual table name resolved from target database metadata.
+        affectedRows:
+          type: integer
+          nullable: true
+        affectedRowsReliable:
+          type: boolean
+        transactional:
+          type: boolean
 
     ApiDataResponse:
       type: object
-      description: Reserved for the Step 5 SELECT/UPDATE/DELETE response variants; Step 4 INSERT uses ApiInsertResponse.
+      description: Unified machine-token data response for the four implemented operations.
       properties:
         code:
           type: string
@@ -1835,5 +1859,7 @@ components:
         requestId:
           type: string
         data:
-          type: object
-          additionalProperties: true
+          oneOf:
+            - $ref: '#/components/schemas/InsertResult'
+            - $ref: '#/components/schemas/SelectResult'
+            - $ref: '#/components/schemas/MutationResult'

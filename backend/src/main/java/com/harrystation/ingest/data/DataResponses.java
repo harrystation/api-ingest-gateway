@@ -16,7 +16,7 @@ public final class DataResponses {
     public static ResponseEntity<Object> success(
         String traceId,
         String requestId,
-        OperationResults.InsertResult data
+        OperationResults.OperationResult data
     ) {
         return ResponseEntity.ok(new ApiDataResponse<>("OK", "ok", traceId, requestId, data));
     }

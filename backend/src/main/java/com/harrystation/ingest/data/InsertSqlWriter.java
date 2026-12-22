@@ -3,7 +3,6 @@ package com.harrystation.ingest.data;
 import com.harrystation.ingest.config.ConfigKeys;
 import com.harrystation.ingest.config.SystemConfigService;
 import com.harrystation.ingest.metadata.ColumnMetadata;
-import java.math.BigDecimal;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
@@ -37,7 +36,7 @@ public class InsertSqlWriter {
                 statement.setQueryTimeout(timeoutSeconds);
             }
             if (rows.size() == 1) {
-                bindRow(statement, columns, rows.get(0));
+                JdbcValueBinder.bindAll(statement, 1, columns, rows.get(0));
                 int count = statement.executeUpdate();
                 return new InsertWriteResult((long) count, true);
             }
@@ -45,13 +44,13 @@ public class InsertSqlWriter {
             if (!supportsBatch) {
                 long affected = 0;
                 for (List<Object> row : rows) {
-                    bindRow(statement, columns, row);
+                    JdbcValueBinder.bindAll(statement, 1, columns, row);
                     affected += statement.executeUpdate();
                 }
                 return new InsertWriteResult(affected, true);
             }
             for (List<Object> row : rows) {
-                bindRow(statement, columns, row);
+                JdbcValueBinder.bindAll(statement, 1, columns, row);
                 statement.addBatch();
             }
             int[] counts = statement.executeBatch();
@@ -81,38 +80,4 @@ public class InsertSqlWriter {
         return "INSERT INTO " + table.qualifiedTableSql() + " (" + columnSql + ") VALUES (" + valuesSql + ")";
     }
 
-    private static void bindRow(
-        PreparedStatement statement,
-        List<ColumnMetadata> columns,
-        List<Object> values
-    ) throws SQLException {
-        for (int i = 0; i < columns.size(); i++) {
-            ColumnMetadata column = columns.get(i);
-            Object value = values.get(i);
-            int index = i + 1;
-            if (value == null) {
-                statement.setNull(index, column.sqlType());
-            } else if (value instanceof BigDecimal decimal) {
-                statement.setBigDecimal(index, decimal);
-            } else if (value instanceof Boolean bool) {
-                statement.setBoolean(index, bool);
-            } else if (value instanceof Byte byteValue) {
-                statement.setByte(index, byteValue);
-            } else if (value instanceof Short shortValue) {
-                statement.setShort(index, shortValue);
-            } else if (value instanceof Integer intValue) {
-                statement.setInt(index, intValue);
-            } else if (value instanceof Long longValue) {
-                statement.setLong(index, longValue);
-            } else if (value instanceof Double doubleValue) {
-                statement.setDouble(index, doubleValue);
-            } else if (value instanceof Float floatValue) {
-                statement.setFloat(index, floatValue);
-            } else if (value instanceof String string) {
-                statement.setString(index, string);
-            } else {
-                statement.setObject(index, value);
-            }
-        }
-    }
 }

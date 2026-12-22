@@ -6,7 +6,6 @@ import com.harrystation.ingest.config.SystemConfigService;
 import com.harrystation.ingest.data.dto.DataRequest;
 import com.harrystation.ingest.datasource.DataSourceRecord;
 import com.harrystation.ingest.metadata.ColumnMetadata;
-import java.time.DateTimeException;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -62,7 +61,7 @@ public class InsertRequestValidator {
         ResolvedTable table,
         DataSourceRecord dataSource
     ) {
-        ZoneId zone = zoneOf(dataSource);
+        ZoneId zone = DataSourceTimeZone.of(dataSource);
         List<Map<String, Object>> boundRows = new ArrayList<>(request.rows().size());
         Set<String> firstColumns = null;
         for (int rowIndex = 0; rowIndex < request.rows().size(); rowIndex++) {
@@ -125,21 +124,6 @@ public class InsertRequestValidator {
             rows.add(values);
         }
         return new ValidatedInsert(selectedColumns, rows);
-    }
-
-    private static ZoneId zoneOf(DataSourceRecord dataSource) {
-        String timezone = dataSource.timezone();
-        if (timezone == null || timezone.isBlank()) {
-            return ZoneId.systemDefault();
-        }
-        try {
-            return ZoneId.of(timezone.trim());
-        } catch (DateTimeException ex) {
-            throw new ApiException(
-                HttpStatus.UNPROCESSABLE_ENTITY,
-                "TYPE_UNSUPPORTED",
-                "数据源时区配置无效");
-        }
     }
 
     private static ApiException validation(String message) {

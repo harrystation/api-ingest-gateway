@@ -64,7 +64,7 @@ public class DataController {
         QueuedRequestGuard task = new QueuedRequestGuard(deferred, () -> {
                 MDC.put("traceId", traceId);
                 try {
-                    OperationResults.InsertResult data = processingService.process(context, requestIdRef);
+                    OperationResults.OperationResult data = processingService.process(context, requestIdRef);
                     deferred.setResult(DataResponses.success(traceId, requestIdRef.get(), data));
                 } catch (ApiException ex) {
                     deferred.setResult(DataResponses.error(ex, traceId, requestIdRef.get()));

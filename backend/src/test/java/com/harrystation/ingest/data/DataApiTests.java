@@ -271,7 +271,7 @@ class DataApiTests {
     }
 
     @Test
-    void tokenScopeUnsupportedOperationAndStrictParserAreEnforced() throws Exception {
+    void tokenScopeAndStrictParserAreEnforced() throws Exception {
         Target target = newTarget(false);
         long dataSourceId = createDataSource(target, WritePolicy.REQUIRE_TRANSACTION);
         CreatedToken insertToken = createToken(
@@ -286,8 +286,8 @@ class DataApiTests {
         dispatch(startAsync(insertToken.raw(), """
             {"operation":"SELECT","table":"AI_SCORE","columns":["USER_ID"]}
             """))
-            .andExpect(status().isUnprocessableEntity())
-            .andExpect(jsonPath("$.code").value("CAPABILITY_UNSUPPORTED"));
+            .andExpect(status().isForbidden())
+            .andExpect(jsonPath("$.code").value("FORBIDDEN"));
 
         dispatch(startAsync(selectOnlyToken.raw(), """
             {"operation":"INSERT","table":"AI_SCORE","rows":[{"CODE":"c1","USER_ID":1}]}

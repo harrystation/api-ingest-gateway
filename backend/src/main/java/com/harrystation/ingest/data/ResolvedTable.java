@@ -3,6 +3,7 @@ package com.harrystation.ingest.data;
 import com.harrystation.ingest.metadata.ColumnMetadata;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
 /**
  * A target table resolved from real database metadata. SQL must be generated
@@ -17,11 +18,26 @@ public record ResolvedTable(
     String qualifiedTableSql,
     String identifierQuote,
     IdentifierMode identifierMode,
-    List<ColumnMetadata> columns
+    List<ColumnMetadata> columns,
+    Set<String> primaryKeys
 ) {
+
+    public ResolvedTable(
+        String catalog,
+        String schema,
+        String table,
+        String type,
+        String qualifiedTableSql,
+        String identifierQuote,
+        IdentifierMode identifierMode,
+        List<ColumnMetadata> columns
+    ) {
+        this(catalog, schema, table, type, qualifiedTableSql, identifierQuote, identifierMode, columns, Set.of());
+    }
 
     public ResolvedTable {
         columns = List.copyOf(columns);
+        primaryKeys = primaryKeys == null ? Set.of() : Set.copyOf(primaryKeys);
     }
 
     public PhysicalTableKey key() {
