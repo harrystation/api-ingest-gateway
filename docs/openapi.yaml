@@ -953,8 +953,53 @@ paths:
                     type: integer
                   affected:
                     type: integer
+        '400':
+          description: Legacy validation, unknown column or constraint failure; numerical code remains in the body.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LegacyErrorResponse'
         '401':
           description: Legacy numeric error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LegacyErrorResponse'
+        '413':
+          description: Raw request body exceeds data.max-json-bytes; measured by actual bytes read.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LegacyErrorResponse'
+        '415':
+          description: Content-Type must be JSON.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LegacyErrorResponse'
+        '429':
+          description: Legacy intake/queue rejection; body remains numerical code and Retry-After is sent.
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LegacyErrorResponse'
+        '503':
+          description: Legacy data source unavailable, draining or uncertain result; Retry-After may be sent.
+          headers:
+            Retry-After:
+              description: Present when the rejection carries a Retry-After interval.
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LegacyErrorResponse'
+        '504':
+          description: HTTP/execution-budget/target timeout; cancel is best effort and does not imply rollback.
           content:
             application/json:
               schema:
@@ -963,15 +1008,24 @@ paths:
   /api/v1/data:
     post:
       tags: [DataAPI]
-      summary: 'Unified data API (Step 5: INSERT/SELECT/UPDATE/DELETE)'
+      summary: 'Unified data API (Step 5 CRUD + Step 6 scheduling)'
       description: |
         Requires a machine token (not an administrator access JWT). Step 5 implements the JSON input
         plugin for INSERT, SELECT, UPDATE and DELETE. SELECT requires explicit columns, supports a
         simple AND where, reads limit+1 rows to report truncation and rejects responses above
         `data.select.max-response-bytes`. UPDATE/DELETE require non-empty where and use parameterized
         values/conditions. JSON parsing, physical table authorization and SQL execution run in the
-        bounded data worker pool; the HTTP response is completed through `DeferredResult`. Queue
-        capacity rejection returns 429 `DATA_QUEUE_FULL` with `Retry-After`.
+        bounded data worker pool; the HTTP response is completed through `DeferredResult`.
+        Step 6 shares bounded intake and a fair global/per-source scheduler with `/api/insert`:
+        intake concurrency/memory rejections use 429 `DATA_INTAKE_BUSY` /
+        `DATA_INTAKE_MEMORY_LIMIT`; queue capacity, queue memory and queue timeout use
+        429 `DATA_QUEUE_FULL` / `DATA_QUEUE_MEMORY_LIMIT` / `DATA_QUEUE_TIMEOUT`; all 429
+        responses carry `Retry-After`. The request body is measured by actual bytes read, not
+        Content-Length alone. Execution has a deadline (15s default), cancels statements on
+        HTTP/execution timeout on a bounded executor, and does not release execution permits when
+        the HTTP response ends before the worker finishes. Graceful shutdown rejects new data
+        requests with 503 `SERVICE_DRAINING`, cancels queued tasks and drains in-flight work.
+        Application limits bound gateway-observed/retained bytes, not JDBC driver prefetch memory.
       x-implementation-status: implemented
       security:
         - machineBearer: []
@@ -1109,7 +1163,7 @@ components:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
     TooManyRequests:
-      description: Rate limited, data queue full, or login temporarily locked; Retry-After header is present
+      description: Login locked, intake concurrency/memory full, queue capacity/memory full, or queue timeout; Retry-After is present.
       headers:
         Retry-After:
           schema:
@@ -1119,7 +1173,7 @@ components:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
     PayloadTooLarge:
-      description: Raw request body exceeds data.max-json-bytes
+      description: Raw request body exceeds data.max-json-bytes; measured by actual bytes read, not Content-Length alone.
       content:
         application/json:
           schema:
@@ -1143,13 +1197,18 @@ components:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
     ServiceUnavailable:
-      description: Data source unavailable, connection pool timeout or uncertain commit result
+      description: Data source unavailable, connection pool timeout, data-plane draining, worker submission unavailable or uncertain commit result. Retry-After may be present for admission/drain rejections.
+      headers:
+        Retry-After:
+          description: Present when the data-plane rejection carries a retry interval.
+          schema:
+            type: integer
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
     GatewayTimeout:
-      description: Target statement or lock wait timed out
+      description: HTTP async timeout, execution-budget expiry, target statement timeout or lock wait. Cancellation is best effort and does not prove rollback or that an in-flight write did not commit.
       content:
         application/json:
           schema:

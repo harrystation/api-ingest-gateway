@@ -2,9 +2,9 @@
 
 Receives JSON data from an AI platform HTTP node and writes it to configured JDBC data sources.
 
-> 正在按 V1.1 蓝图分步重构。第 1-4 步已完成 review；第 5 步已实现 JSON 的 INSERT/SELECT/UPDATE/DELETE 基础 CRUD，等待 review。第 6 步的排队超时、取消和完整并发控制尚未实现。
+> 正在按 V1.1 蓝图分步重构。第 1-5 步已完成 review 修复；第 6 步已实现统一接收/排队/执行调度、排队超时、内存预算、执行预算与取消、运行时配置快照和优雅停机，等待 review；第 7 步完整后管页面尚未开始。
 
-实施基线（V1.1，含 token 绑定输入插件、工作线程解析、两层并发和非事务写入策略）见 [docs/ARCHITECTURE_BLUEPRINT.md](docs/ARCHITECTURE_BLUEPRINT.md)；8 步实施节奏见 [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md)；第 1 步冻结接口见 [docs/API_CONTRACT.md](docs/API_CONTRACT.md)；管理员认证与 Token 接口见 [docs/openapi.yaml](docs/openapi.yaml)；第 2 步驱动/数据源管理接口见 [docs/DRIVER_DATASOURCE_API.md](docs/DRIVER_DATASOURCE_API.md)；真实 MySQL 迁移验证记录见 [docs/MYSQL_MIGRATION_VERIFICATION.md](docs/MYSQL_MIGRATION_VERIFICATION.md)，可重复执行脚本为 [scripts/verify-mysql-migration.ps1](scripts/verify-mysql-migration.ps1)；第 4 步交付记录见 [docs/STEP4_ACCEPTANCE.md](docs/STEP4_ACCEPTANCE.md)，review 修复见 [docs/STEP4_REVIEW_FIXES.md](docs/STEP4_REVIEW_FIXES.md)，第 5 步交付记录见 [docs/STEP5_ACCEPTANCE.md](docs/STEP5_ACCEPTANCE.md)。
+实施基线（V1.1，含 token 绑定输入插件、工作线程解析、两层并发和非事务写入策略）见 [docs/ARCHITECTURE_BLUEPRINT.md](docs/ARCHITECTURE_BLUEPRINT.md)；8 步实施节奏见 [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md)；第 1 步冻结接口见 [docs/API_CONTRACT.md](docs/API_CONTRACT.md)；管理员认证与 Token 接口见 [docs/openapi.yaml](docs/openapi.yaml)；第 2 步驱动/数据源管理接口见 [docs/DRIVER_DATASOURCE_API.md](docs/DRIVER_DATASOURCE_API.md)；真实 MySQL 迁移验证记录见 [docs/MYSQL_MIGRATION_VERIFICATION.md](docs/MYSQL_MIGRATION_VERIFICATION.md)，可重复执行脚本为 [scripts/verify-mysql-migration.ps1](scripts/verify-mysql-migration.ps1)；第 4 步交付记录见 [docs/STEP4_ACCEPTANCE.md](docs/STEP4_ACCEPTANCE.md)，review 修复见 [docs/STEP4_REVIEW_FIXES.md](docs/STEP4_REVIEW_FIXES.md)，第 5 步交付记录见 [docs/STEP5_ACCEPTANCE.md](docs/STEP5_ACCEPTANCE.md)，第 6 步交付记录见 [docs/STEP6_ACCEPTANCE.md](docs/STEP6_ACCEPTANCE.md)。
 
 AI 平台前置节点负责字段映射、取值和格式化；本服务不做字段映射，只负责校验、转换和参数化 SQL。
 
@@ -14,14 +14,15 @@ AI 平台前置节点负责字段映射、取值和格式化；本服务不做�
 - 注册开关、管理员用户管理、改密/重置密码/停用后的会话失效
 - JDBC 驱动上传/管理；数据源 CRUD、连接测试、真实表列元数据
 - 机器 Token 管理：数据源/输入插件/允许表/允许操作绑定，创建/编辑/撤销/轮换
-- 机器 Token 数据 API：`POST /api/v1/data` 的 JSON + INSERT/SELECT/UPDATE/DELETE；有界执行池 + `DeferredResult`；真实物理表授权；事务策略与 `data_call_log`
-- 旧 API Key 管理和 `POST /api/insert` 兼容（共享执行池、授权、元数据解析和事务策略）
+- 机器 Token 数据 API：`POST /api/v1/data` 的 JSON + INSERT/SELECT/UPDATE/DELETE；统一有界接收/排队/公平执行调度、执行预算与取消、`DeferredResult`；真实物理表授权；事务策略与 `data_call_log`
+- 旧 API Key 管理和 `POST /api/insert` 兼容（共享接收/排队/调度、授权、元数据解析、执行预算、取消和事务策略）
+- 数据面配置快照、状态/指标内部服务；优雅停机和有界排队；真实 MySQL 锁等待/取消/死锁验证
 - 调用日志
 - Vue 3 管理端：登录、注册、首次改密、数据源、驱动、访问 Token、旧 API Key、调用日志
 
 ## 写入接口
 
-### 机器 Token：`POST /api/v1/data`（第 5 步，完整基础 CRUD）
+### 机器 Token：`POST /api/v1/data`（第 5 步 CRUD + 第 6 步统一调度）
 
 ```http
 POST /api/v1/data
@@ -44,7 +45,9 @@ Content-Type: application/json
 - where 只支持 AND 数组及 `eq`/`in`/`isNull`/`isNotNull`；最多 20 个条件，单个 in 最多 100 个值，where 绑定参数最多 500。
 - INSERT 同请求各行字段集合必须一致；未知列、生成列/自增列、缺失必填列和类型不匹配会被拒绝；`UPDATE` 主键/生成列和未知列会被拒绝；条件与更新值全部参数化绑定。
 - `SELECT` 结果显式转换类型：BIGINT、DECIMAL/NUMERIC 返回字符串；二进制、LOB 和复杂类型返回 422；文本列按字符流有界读取，行与最终响应按 JSON 字节有界计数，超过 `data.select.max-response-bytes` 返回 422 `RESPONSE_TOO_LARGE`，不输出半截 JSON。应用预算不保证 JDBC 驱动内部预取/缓冲内存。
-- 有界执行池默认最大并发 10、等待队列 100；队列满返回 429 `DATA_QUEUE_FULL` 和 `Retry-After`。异步超时、错误和完成回调可取消未开始任务；独立排队超时、单源并发限制、接收/排队内存预算和优雅停机在第 6 步补齐。
+- 统一调度沿用全局并发 10、单源并发 5、等待队列 100；接收并发/内存、排队超时/内存、执行预算 15 秒、HTTP 异步超时 50 秒和停机排空 30 秒均按配置/启动快照生效。队列满、排队/接收内存不足、接收并发满、排队超时分别返回 429 `DATA_QUEUE_FULL`、`DATA_QUEUE_MEMORY_LIMIT`、`DATA_INTAKE_MEMORY_LIMIT`、`DATA_INTAKE_BUSY`、`DATA_QUEUE_TIMEOUT`，均带 `Retry-After`；单请求体超限返回 413。
+- 数据面执行预算到期或 HTTP 超时/断开时尽力取消 Statement 并等待 worker 真正结束；执行许可不会因 HTTP 完成提前归还。排队/接收/执行拒绝、取消和超时记录 traceId 与原因。`DataRuntimeService` 提供持久化校验、restart-required 标记及配置/指标/连接池内部快照；本步未新增公开 ADMIN 配置页面或接口。
+- 同表并发不增加 JVM 表锁；本地并发是每实例限制。启动 `server.shutdown=graceful`，数据面先于 Web 服务器停机；容器终止宽限期须大于实际排空预算 + 2 秒清理余量（默认 30 秒排空建议至少 60 秒）。详细边界见 [docs/STEP6_ACCEPTANCE.md](docs/STEP6_ACCEPTANCE.md)。
 
 ### 旧兼容：`POST /api/insert`
 
@@ -157,6 +160,15 @@ pnpm build
 
 构建产物会写入 `backend/src/main/resources/static`。
 
+## 部署超时与停机
+
+- 数据面默认执行预算 15 秒、HTTP 异步超时 50 秒、停机排空 30 秒；`server.async-timeout-seconds` 和 `data.shutdown-drain-seconds` 是配置项。HTTP 客户端/反向代理超时应大于异步总超时并留余量。
+- 应用启用 `server.shutdown=graceful`。数据面 `DataPlaneLifecycle` 先于 Web 服务器的 graceful-shutdown 运行：先停数据准入并返回 503 `SERVICE_DRAINING`，取消队列任务，等待已开始任务；超时后记录仍未结束的任务，再依次关闭目标连接池、驱动 classloader 和调度线程。
+- `spring.lifecycle.timeout-per-shutdown-phase` 默认 `${APP_SHUTDOWN_TIMEOUT:305s}`，足以覆盖 `data.shutdown-drain-seconds` 最大值 300 秒加 2 秒清理余量。`APP_SHUTDOWN_TIMEOUT` 是 Spring 生命周期等待上限，不是容器宽限期。
+- 容器终止宽限期（Docker stop timeout / Kubernetes `terminationGracePeriodSeconds`）必须大于实际排空预算 + 2 秒清理余量，并留出响应/清理余量。默认 30 秒排空建议至少 60 秒；若把排空调到更高值，必须同步提高容器宽限期和 `APP_SHUTDOWN_TIMEOUT`。
+- `server.tomcat.threads.max` 默认 100，可通过 `SERVER_TOMCAT_MAX_THREADS` 覆盖，重启生效。数据面其他重启生效项和动态项见 [docs/STEP6_ACCEPTANCE.md](docs/STEP6_ACCEPTANCE.md)。
+- 停机期间 `DataRuntimeService` 拒绝执行配置修改；指标、配置和连接池快照通过该内部服务获取，第 7 步再提供 ADMIN 页面/API。
+
 ## 本地测试数据
 
 本地测试可配置一个 H2 目标库，例如：
@@ -170,13 +182,13 @@ java -cp $h2 org.h2.tools.Shell ^
   -sql "CREATE TABLE AI_SCORE_WRITE (ID BIGINT AUTO_INCREMENT PRIMARY KEY, REQUEST_ID VARCHAR(128), USER_ID BIGINT, SCORE DECIMAL(10,2), SUMMARY VARCHAR(2000), CREATED_AT TIMESTAMP DEFAULT CURRENT_TIMESTAMP)"
 ```
 
-然后在后台配置 H2 数据源（JDBC URL 用上面的 URL，用户名 `sa`，密码留空）；创建旧 API Key 后可调用 `POST /api/insert`，或在 Token 页面选择 `AI_SCORE_WRITE` 创建机器 Token 后调用 `POST /api/v1/data`。第 5 步已实现机器 Token 的 JSON 基础 CRUD。
+然后在后台配置 H2 数据源（JDBC URL 用上面的 URL，用户名 `sa`，密码留空）；创建旧 API Key 后可调用 `POST /api/insert`，或在 Token 页面选择 `AI_SCORE_WRITE` 创建机器 Token 后调用 `POST /api/v1/data`。第 5 步已实现机器 Token 的 JSON 基础 CRUD，第 6 步两个入口共用统一调度与停机控制。
 
 ## 当前限制
 
 - 第 5 步实现 JSON + 基础 CRUD；不支持分页、排序、聚合、JOIN、复杂 DSL 或字段级权限，这些属于后续计划或专门设计。
-- 执行池当前只做任务数容量拒绝；独立排队超时、执行中取消、单源并发限制、接收/排队内存预算和优雅停机在第 6 步补齐。元数据当前每次按真实 JDBC 元数据解析，缓存尚未接入。
-- 调用日志、驱动、数据源页面为第 3 步恢复/基础版；完整后台页面、设置、审计和清理任务在第 7 步。
+- 第 6 步已实现统一接收/排队/执行调度、执行中取消、单源并发、接收/排队内存预算和优雅停机；元数据仍每次按真实 JDBC 元数据解析，缓存尚未接入。数据面限额只约束网关实际读取/保留的内容，不覆盖解析对象图或 JDBC 驱动内部预取。
+- 调用日志、驱动、数据源页面为第 3 步恢复/基础版；完整后台页面、设置、审计和清理任务在第 7 步。当前没有公开的数据面配置/状态 HTTP 接口，`DataRuntimeService` 供第 7 步接入。
 - 登录失败计数在当前单实例内存中，进程重启后清零；多实例部署需要共享存储方案。
 - endpoint 模板 CRUD 尚未实现；机器 Token 当前直接配置数据源、插件、允许表和操作。
 - 管理端前端已恢复基本认证、改密、数据源、驱动、Token 管理；不是第 7 步的完整最终页面。

@@ -216,7 +216,7 @@ DELETE 的 `operation` 为 `DELETE`。写操作为 0 行受影响时仍为成功
 | 422 | `TRANSACTION_UNSUPPORTED` / `ATOMIC_BATCH_UNSUPPORTED` / `TYPE_UNSUPPORTED` / `CAPABILITY_UNSUPPORTED` / `IDENTIFIER_UNSUPPORTED` / `METADATA_READ_FAILED` / `RESPONSE_TOO_LARGE` | 能力/类型/策略/目标标识/元数据/响应大小不支持 |
 | 429 | `LOGIN_LOCKED` / `DATA_INTAKE_BUSY` / `DATA_INTAKE_MEMORY_LIMIT` / `DATA_QUEUE_FULL` / `DATA_QUEUE_TIMEOUT` / `DATA_QUEUE_MEMORY_LIMIT` | 登录锁定或接收/排队容量不足；附 Retry-After |
 | 502 | `TARGET_SQL_ERROR` | 其他目标数据库错误 |
-| 503 | `DATASOURCE_UNAVAILABLE` / `CONNECTION_POOL_TIMEOUT` / `SERVICE_DRAINING` / `TARGET_RESULT_UNCERTAIN` | 不可用、容量、提交结果不确定 |
+| 503 | `DATASOURCE_UNAVAILABLE` / `CONNECTION_POOL_TIMEOUT` / `SERVICE_UNAVAILABLE` / `SERVICE_DRAINING` / `TARGET_RESULT_UNCERTAIN` | 不可用、容量、停机、提交结果不确定 |
 | 504 | `TARGET_TIMEOUT` / `TARGET_LOCK_TIMEOUT` | 执行/锁等待超时 |
 | 500 | `INTERNAL_ERROR` | 非预期服务端错误 |
 
@@ -262,14 +262,19 @@ DELETE 的 `operation` 为 `DELETE`。写操作为 0 行受影响时仍为成功
 
 ## 8. 并发与接收配置
 
-- 数据面执行最大并发默认 10；每数据源默认 5；等待队列任务数默认 100，排队原始请求体总预算 64 MiB，等待超时 30 秒。
-- 接收阶段独立有界并发默认 20，内存预算 64 MiB；按实际读取字节计量，不只看 Content-Length。
-- 排队超时或队列满返回 429 并带 `Retry-After`；拒绝不能悄悄执行。
+- Step 6 已实现统一数据准入/调度：两个数据入口共用接收并发、接收内存、排队任务数、排队原始请求体、全局/单源执行许可、执行预算、取消和停机协议。管理 API 不进入数据执行池。
+- 默认值：全局执行并发 10、每数据源并发 5、等待队列 100、排队超时 30 秒、排队原始请求体预算 64 MiB、接收并发 20、接收内存 64 MiB、单请求体 5 MiB、Retry-After 1 秒、执行预算 15 秒、HTTP 异步超时 50 秒、停机排空 30 秒。
+- 接收阶段独立有界并发；接收内存按实际读取字节计量，Content-Length 只用于提前拒绝。无 Content-Length 的分块/流式请求仍受实际读取字节预算限制。单请求体超限返回 413；接收并发/内存不足分别返回 429 `DATA_INTAKE_BUSY` / `DATA_INTAKE_MEMORY_LIMIT`。
+- 原始请求体从接收转移到排队时，intake 到 retained 的预算所有权在预算锁内一次性转移，不存在未计费窗口。retained 预算覆盖已入队和正在执行、尚未释放的原始请求体，直到 worker 结束/取消；因此它比“仅排队”更保守。它只约束原始请求体实际字节，不覆盖缓冲区扩容、复制、解析后对象图或 JDBC 驱动内部预取/缓冲，不能当作整个 JVM 堆上限。
+- 排队任务数和原始请求体均有硬上限。队列满、排队内存不足、排队超时分别返回 429 `DATA_QUEUE_FULL`、`DATA_QUEUE_MEMORY_LIMIT`、`DATA_QUEUE_TIMEOUT`，均附 `Retry-After`。队列容量为 0 表示不排队：能立即执行则接收，否则 429。
 - 准入前只检查请求头/token/Content-Type 并读取有界原始请求体；JSON 解析、operation/table/条件/元数据校验在工作线程中进行；解析错误可能在排队后才返回。
-- 队列同时限制任务数和请求体总字节；请求体不得无界缓存。
-- 线程池使用独立有界执行器；Tomcat 释放请求线程；管理 API 不进入数据执行池。
-- 单源默认最多执行 5 个，单源默认用不满全局 10；两个源可同时用满 10；工作线程等待连接也计入执行并发。
-- 默认没有 JVM 级表锁；同表并发正确性由数据库事务、唯一约束、行锁、版本号/条件更新负责；线程池只解决容量和排队。
+- 调度器对每个数据源维护独立 FIFO 等待队列，并在可执行源之间轮转；不承诺全局严格 FIFO。持续繁忙的源不能通过占用工作线程等待单源许可来饿死其他源。工作线程等待 Hikari 连接、元数据查询和业务 SQL 都计入执行并发；排队期间不获取目标 JDBC 连接。
+- 单源并发不得超过该数据源 Hikari max；数据源服务拒绝非法 `maxConcurrency > poolMax`，调度器还会按 `min(maxConcurrency, poolMax)` 兜底。单源默认用不满全局 10；两个源可同时用满 10。
+- 执行预算在 worker 真正开始时按单调时钟快照，覆盖连接、元数据、SQL 和提交处理，不包含排队时间；排队期限在成功入队时快照，修改不追溯已有任务。Statement 超时按剩余执行预算收紧。HTTP 超时/断开或执行预算到期时尽力取消 Statement；停机排空超时才额外尽力 abort 连接。取消/abort 在有界 executor 中执行，不阻塞调度锁、计时线程或 Tomcat 线程。
+- 全局/单源执行许可不能被 HTTP 响应结束提前归还：worker 真正返回并完成清理后才释放。JDBC 驱动不响应取消时任务继续占用许可，不虚报结束。取消、超时、commit 存在竞态，超时写入可能已提交或结果不确定；取消/超时不等于回滚成功。
+- 默认没有 JVM 级表锁；同表并发正确性由数据库事务、唯一约束、行锁、版本号/条件更新负责；线程池只解决容量和排队。禁止自动重试写操作。
+- 配置生效规则：全局/排队超时/执行预算/重试/接收并发按新事件快照或动态读取；单源并发按数据源更新回调调整；队列容量、队列/接收内存、HTTP 异步超时需重启；Tomcat 线程参数是重启生效的部署属性。内部 `DataRuntimeService` 负责校验、持久化、restart-required 标记和状态/指标快照；本步不新增公开 HTTP 设置端点。进入停机 drain 后拒绝配置修改。
+- 优雅停机先停数据准入，排队任务返回 503 `SERVICE_DRAINING`，在排空预算内等待已开始任务，超时后尽力取消/终止并记录仍未结束的任务，最后关闭目标连接池、驱动 classloader 和调度线程。队列中的 `DeferredResult` 会收到错误而非永久悬挂。容器终止宽限期必须大于实际排空预算 + 清理余量。
 - 单实例本地并发不等于集群总并发；多实例需要数据库能力或另行治理。
 
 ## 9. 旧 `/api/insert` 基线
@@ -284,7 +289,7 @@ DELETE 的 `operation` 为 `DELETE`。写操作为 0 行受影响时仍为成功
 
 - 错误响应保持旧数值 code 结构：`{"code":401,"message":"..."}`；由 legacy 异常处理器负责，不走新接口的字符串错误格式。
 - Legacy 错误处理保留 HTTP 状态码；`ApiException.retryAfterSeconds` 存在时透传 `Retry-After` 响应头；框架客户端错误（例如不支持的 Content-Type 返回 415）不得被兜底成 500，响应仍使用旧数值 code。
-- 旧接口继续使用旧 `api_key` 与旧 JSON 行兼容写入器，保证迁移期间既有客户端可用；Step 4 起旧接口也进入共享的 `DeferredResult` 有界执行池、物理表授权、元数据解析和事务策略路径。请求线程只完成 API Key/Content-Type 初检和有界原始请求体读取；版本、行字段分组和旧类型转换行为保留。
+- 旧接口继续使用旧 `api_key` 与旧 JSON 行兼容写入器，保证迁移期间既有客户端可用；Step 4 起旧接口也进入共享的 `DeferredResult` 有界执行池、物理表授权、元数据解析和事务策略路径。请求线程只完成 API Key/Content-Type 初检和有界原始请求体读取；版本、行字段分组和旧类型转换行为保留。Step 6 起旧接口与新接口共用接收并发/内存、排队容量/内存/超时、全局/单源公平执行许可、执行预算、取消、数据源停用队列取消、配置快照和停机协议；旧入口仍返回数值 code，队列/接收拒绝保留 `Retry-After`。两个入口的拒绝、排队超时和取消均以 traceId 和原因记录，不记录 Token 明文或 SQL。
 - Step 1 基线测试见 `backend/src/test/java/com/harrystation/ingest/LegacyInsertBaselineTests.java`；其中包括错误数值 code、415 媒体类型保留和 Retry-After 透传测试。
 
 ## 10. 冻结配置键
@@ -296,9 +301,12 @@ DELETE 的 `operation` 为 `DELETE`。写操作为 0 行受影响时仍为成功
 - `data.execution.max-concurrency=10`，`datasource.default-concurrency=5`
 - `data.execution.queue-capacity=100`，`data.execution.queue-timeout-seconds=30`，`data.execution.queue-memory-mb=64`
 - `data.intake.max-concurrent=20`，`data.intake.memory-mb=64`
+- `data.execution.retry-after-seconds=1`，`data.execution-budget-seconds=15`
 - `data.max-json-bytes=5242880`，`data.max-insert-rows=1000`
 - `data.select.default-limit=100`，`data.select.max-limit=1000`
-- `data.statement-timeout-seconds=10`，`data.execution-budget-seconds=15`
+- `data.statement-timeout-seconds=10`，`data.shutdown-drain-seconds=30`
+- `server.async-timeout-seconds=50`，`server.tomcat.threads.max=100`（部署属性，重启生效）
 - `log.call.retention-days=30`，`log.audit.retention-days=90`，`cleanup.batch-size=1000`
 - `driver.upload.max-size-mb=50`，`storage.jdbc-dir=plugins/jdbc`
 - 配置键集合见 `com.harrystation.ingest.config.ConfigKeys`。
+- 硬上限/交叉校验：队列容量 0-1000、排队超时 1-120、执行预算 1-120、队列/接收内存 1-1024 MiB、接收并发 1-100、全局并发 1-100、单请求体最大 5 MiB、Retry-After 1-60、停机排空 1-300；`排队超时 + 执行预算 + 5 秒响应余量 <= HTTP 异步超时`；接收/排队内存不得小于单请求体上限；数据源 `maxConcurrency <= poolMax`。动态/重启生效规则见第 8 节。
