@@ -626,6 +626,59 @@ class DataCrudTests {
     }
 
     @Test
+    void multipleNormalRowsAccumulateBeyondResponseBudget() throws Exception {
+        Setup setup = setup(WritePolicy.REQUIRE_TRANSACTION);
+        insertSimpleRows(setup.target, 20);
+        String original = configService.getString(ConfigKeys.DATA_SELECT_MAX_RESPONSE_BYTES, "5242880");
+        try {
+            configService.updateValues(
+                Map.of(ConfigKeys.DATA_SELECT_MAX_RESPONSE_BYTES, "300"),
+                "test");
+            dispatch(startAsync(setup.token, """
+                {"operation":"SELECT","table":"CRUD_ITEMS","columns":["CODE","NAME"],"limit":20}
+                """))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.code").value("RESPONSE_TOO_LARGE"));
+        } finally {
+            configService.updateValues(
+                Map.of(ConfigKeys.DATA_SELECT_MAX_RESPONSE_BYTES, original),
+                "test");
+        }
+    }
+
+    @Test
+    void oversizedSelectReleasesPooledConnectionForNextRequest() throws Exception {
+        Target target = newTarget();
+        long dataSourceId = createDataSource(
+            target, WritePolicy.REQUIRE_TRANSACTION, 1, 1000);
+        String token = createToken(dataSourceId, "CRUD_ITEMS");
+        insertItem(target, "A", "x".repeat(4000), null, null, true, null, null);
+        String original = configService.getString(ConfigKeys.DATA_SELECT_MAX_RESPONSE_BYTES, "5242880");
+        try {
+            configService.updateValues(
+                Map.of(ConfigKeys.DATA_SELECT_MAX_RESPONSE_BYTES, "512"),
+                "test");
+            dispatch(startAsync(token, """
+                {"operation":"SELECT","table":"CRUD_ITEMS","columns":["CODE","NAME"],
+                 "where":[{"column":"CODE","op":"eq","value":"A"}]}
+                """))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.code").value("RESPONSE_TOO_LARGE"));
+        } finally {
+            configService.updateValues(
+                Map.of(ConfigKeys.DATA_SELECT_MAX_RESPONSE_BYTES, original),
+                "test");
+        }
+
+        dispatch(startAsync(token, """
+            {"operation":"SELECT","table":"CRUD_ITEMS","columns":["CODE"],
+             "where":[{"column":"CODE","op":"eq","value":"A"}]}
+            """))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.rows[0].CODE").value("A"));
+    }
+
+    @Test
     void responseSizeLimitReturnsCompleteError() throws Exception {
         Setup setup = setup(WritePolicy.REQUIRE_TRANSACTION);
         insertItem(setup.target, "A", "x".repeat(4000), null, null, true, null, null);
@@ -642,7 +695,7 @@ class DataCrudTests {
                 .andExpect(jsonPath("$.code").value("RESPONSE_TOO_LARGE"));
 
             configService.updateValues(
-                Map.of(ConfigKeys.DATA_SELECT_MAX_RESPONSE_BYTES, "1"),
+                Map.of(ConfigKeys.DATA_SELECT_MAX_RESPONSE_BYTES, "64"),
                 "test");
             dispatch(startAsync(setup.token, """
                 {"operation":"SELECT","table":"CRUD_ITEMS","columns":["CODE"],
@@ -713,6 +766,15 @@ class DataCrudTests {
     }
 
     private long createDataSource(Target target, WritePolicy policy) {
+        return createDataSource(target, policy, 5, 3000);
+    }
+
+    private long createDataSource(
+        Target target,
+        WritePolicy policy,
+        int poolMax,
+        int connectionTimeoutMs
+    ) {
         var h2 = driverRepository.findByCode("h2").orElseThrow();
         return dataSourceRepository.insert(new DataSourceRecord(
             null,
@@ -723,10 +785,10 @@ class DataCrudTests {
             "sa",
             "",
             policy,
-            5,
+            poolMax,
             0,
             5,
-            3000,
+            connectionTimeoutMs,
             null,
             true,
             0,

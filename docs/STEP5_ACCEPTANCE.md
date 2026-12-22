@@ -4,7 +4,8 @@
 
 - Step 4 review 修复收录 commit：`24d6aef fix(step4): harden transaction and async cancellation handling`
 - Step 5 实现 commit：`2db2574 feat(step5): implement shared JSON CRUD data path`
-- 本交付记录随后续 docs commit 收录；未改写历史。
+- Step 5 交付记录 commit：`4c7103d docs(step5): record CRUD acceptance and verification`
+- P1 查询大小保护修复见 [STEP5_REVIEW_FIXES.md](STEP5_REVIEW_FIXES.md)；未改写历史。
 
 范围：复用现有 `POST /api/v1/data`、JSON 输入插件、机器 Token 认证、物理表解析/授权、有界执行池、`DeferredResult` 和异步取消保护，实现 SELECT/UPDATE/DELETE 基础 CRUD；不是第 6 步完整并发控制，也没有提前实现分页、排序、聚合、JOIN、复杂 DSL 或字段级权限。
 
@@ -30,7 +31,8 @@
 - 默认 `limit=100`，最大 `1000`；读取 `limit+1` 行判断 `truncated`，仅返回 `limit` 行。
 - 不提供 offset/page/sort/count/聚合/JOIN；返回顺序不保证。
 - 结果按真实 JDBC 类型显式转换：BIGINT 和 DECIMAL/NUMERIC 返回字符串；日期时间返回 ISO 字符串；二进制、LOB 和复杂类型返回 422 `TYPE_UNSUPPORTED`。
-- 行级读取预算和最终统一响应预算双重检查 `data.select.max-response-bytes`；超限返回完整 422 `RESPONSE_TOO_LARGE` 错误，不输出半截 JSON。
+- 文本列通过字符流分块读取，不调用完整 `getString()`；行和最终统一响应均采用带上限的计数输出，不再先生成任意大小的字节数组。超过 `data.select.max-response-bytes` 时立即中止并返回完整 422 `RESPONSE_TOO_LARGE` JSON 错误，不输出半截 JSON。
+- 应用限额只约束网关实际读取/保留/序列化的内容；JDBC 驱动仍可能预取或缓冲结果，驱动内部内存不能由应用预算保证。
 - SELECT 不调用目标表事务保证检查；requiring transaction 的普通表和视图均可读取。
 
 ### UPDATE / DELETE
@@ -43,7 +45,7 @@
 
 ### 测试与文档
 
-- 增加 H2 CRUD 集成测试、Queue 任务中 UPDATE 的权限撤销/修改/超时取消测试、MySQL opt-in CRUD 集成测试和脚本 `scripts/verify-step5-mysql.ps1`。
+- 增加 H2 CRUD 集成测试、Queue 任务中 UPDATE 的权限撤销/修改/超时取消测试、SELECT 有界读取/计数输出测试、MySQL opt-in CRUD 集成测试和脚本 `scripts/verify-step5-mysql.ps1`。
 - 更新 `docs/openapi.yaml`、`docs/API_CONTRACT.md`、`docs/IMPLEMENTATION_PLAN.md`、`README.md`。
 - 本步未新增或修改 Flyway 迁移；未推送、未部署。
 
@@ -59,10 +61,10 @@ cd backend
 实际结果：
 
 ```text
-TOTAL tests=115 failures=0 errors=0 skipped=0
+TOTAL tests=122 failures=0 errors=0 skipped=0
 ```
 
-覆盖内容包括：既有 Step 1-4 与 review 修复测试；CRUD 正常路径、空结果、0 行变更、缺失/空 where、字段/列类型/参数上限、非法 SQL 片段、跨表/跨 schema 越权、SELECT 截断、结果类型、响应大小、唯一约束回滚、外键删除约束、H2 锁等待、非事务多行更新/删除、视图 SELECT、主键/生成列拒绝、显式 null，以及排队后撤销/修改/超时保护。
+覆盖内容包括：既有 Step 1-4 与 review 修复测试；CRUD 正常路径、空结果、0 行变更、缺失/空 where、字段/列类型/参数上限、非法 SQL 片段、跨表/跨 schema 越权、SELECT 截断、结果类型、选中文本有界读取、中文/转义字符实际 JSON 字节、多个正常行累计超限、最终响应预算、连接/结果集/reader 释放、唯一约束回滚、外键删除约束、H2 锁等待、非事务多行更新/删除、视图 SELECT、主键/生成列拒绝、显式 null，以及排队后撤销/修改/超时保护。
 
 ### 真实 MySQL
 
@@ -108,7 +110,7 @@ REFS=164 MISSING=0
 
 ## 4. 复验方法
 
-1. 在 `backend` 执行 `.\mvnw.cmd -q clean test`，确认 H2 全量 115 项通过。
+1. 在 `backend` 执行 `.\mvnw.cmd -q clean test`，确认 H2 全量 122 项通过。
 2. 用隔离测试配置执行 `.\scripts\verify-step4-mysql.ps1 -ConfigPath <隔离配置>` 和 `.\scripts\verify-step5-mysql.ps1 -ConfigPath <隔离配置>`，确认两项 MySQL IT 结果均为 1/0/0/0。
 3. 执行 `.\mvnw.cmd -q -DskipTests package`。
 4. 检查 `git diff --check` 及 OpenAPI YAML/ref 校验。

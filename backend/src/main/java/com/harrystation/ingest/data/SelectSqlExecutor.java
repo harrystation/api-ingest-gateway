@@ -15,7 +15,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
-import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 
 @Component
@@ -35,12 +34,18 @@ public class SelectSqlExecutor {
         SelectPlan plan
     ) {
         String sql = selectSql(table, plan);
+        ResponseBudget budget = new ResponseBudget(responseSizeGuard.maxSelectResponseBytes());
+        budget.consume(2);
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             int timeoutSeconds = configService.getInt(ConfigKeys.DATA_STATEMENT_TIMEOUT_SECONDS, 10);
             if (timeoutSeconds > 0) {
                 statement.setQueryTimeout(timeoutSeconds);
             }
             statement.setMaxRows(plan.limit() + 1);
+            // Application limits bound what this executor reads and retains.
+            // JDBC drivers may still prefetch rows/columns into their own buffers;
+            // this fetch size is only a hint and cannot guarantee driver memory.
+            statement.setFetchSize(Math.min(plan.limit() + 1, 1000));
             JdbcValueBinder.bindAll(
                 statement,
                 1,
@@ -48,25 +53,36 @@ public class SelectSqlExecutor {
                 plan.where().parameters());
 
             List<Map<String, Object>> rows = new ArrayList<>(plan.limit());
-            long usedBytes = 2;
-            int maxResponseBytes = responseSizeGuard.maxSelectResponseBytes();
             try (ResultSet result = statement.executeQuery()) {
                 for (int i = 0; i < plan.limit() && result.next(); i++) {
+                    if (!rows.isEmpty()) {
+                        budget.consume(1);
+                    }
+                    budget.consume(1);
                     Map<String, Object> row = new LinkedHashMap<>();
                     for (int columnIndex = 0; columnIndex < plan.columns().size(); columnIndex++) {
                         ColumnMetadata column = plan.columns().get(columnIndex);
-                        row.put(column.columnName(),
-                            SelectValueConverter.read(result, columnIndex + 1, column));
+                        if (columnIndex > 0) {
+                            budget.consume(1);
+                        }
+                        budget.consume(JsonStringBytes.quotedBytes(column.columnName()));
+                        budget.consume(1);
+                        Object value;
+                        if (SelectValueConverter.isText(column)) {
+                            value = BoundedJsonTextReader.read(result, columnIndex + 1, budget);
+                        } else {
+                            value = SelectValueConverter.read(result, columnIndex + 1, column);
+                            if (value == null) {
+                                budget.consume(4);
+                            } else if (value instanceof String string) {
+                                budget.consume(JsonStringBytes.quotedBytes(string));
+                            } else {
+                                budget.consume(responseSizeGuard.countJsonBytes(value, budget.remaining()));
+                            }
+                        }
+                        row.put(column.columnName(), value);
                     }
-                    int rowBytes = responseSizeGuard.rowBytes(row);
-                    long separator = rows.isEmpty() ? 0 : 1;
-                    if (usedBytes + separator + rowBytes > maxResponseBytes) {
-                        throw new ApiException(
-                            HttpStatus.UNPROCESSABLE_ENTITY,
-                            "RESPONSE_TOO_LARGE",
-                            "查询响应超过大小上限");
-                    }
-                    usedBytes += separator + rowBytes;
+                    budget.consume(1);
                     rows.add(row);
                 }
                 boolean truncated = rows.size() == plan.limit() && result.next();

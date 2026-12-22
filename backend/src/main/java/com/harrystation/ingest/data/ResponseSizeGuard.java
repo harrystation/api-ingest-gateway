@@ -5,7 +5,8 @@ import com.harrystation.ingest.config.ConfigKeys;
 import com.harrystation.ingest.config.SystemConfigService;
 import com.harrystation.ingest.data.dto.ApiDataResponse;
 import com.harrystation.ingest.data.dto.OperationResults;
-import java.util.Map;
+import java.io.IOException;
+import java.io.OutputStream;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.ObjectMapper;
@@ -26,10 +27,19 @@ public class ResponseSizeGuard {
         return configured > 0 ? configured : 5_242_880;
     }
 
-    public int rowBytes(Map<String, Object> row) {
+    /**
+     * Serializes to a counting sink instead of allocating a complete byte array.
+     * The sink throws as soon as the configured limit would be crossed.
+     */
+    long countJsonBytes(Object value, long limit) {
+        BoundedCountingOutputStream output = new BoundedCountingOutputStream(limit);
         try {
-            return objectMapper.writeValueAsBytes(row).length;
+            objectMapper.writeValue(output, value);
+            return output.count();
         } catch (Exception ex) {
+            if (containsLimitExceeded(ex)) {
+                throw ResponseBudget.responseTooLarge();
+            }
             throw new ApiException(
                 HttpStatus.INTERNAL_SERVER_ERROR,
                 "INTERNAL_ERROR",
@@ -42,26 +52,52 @@ public class ResponseSizeGuard {
         String requestId,
         OperationResults.SelectResult result
     ) {
-        try {
-            byte[] body = objectMapper.writeValueAsBytes(
-                new ApiDataResponse<>("OK", "ok", traceId, requestId, result));
-            if (body.length > maxSelectResponseBytes()) {
-                throw responseTooLarge();
-            }
-        } catch (ApiException ex) {
-            throw ex;
-        } catch (Exception ex) {
-            throw new ApiException(
-                HttpStatus.INTERNAL_SERVER_ERROR,
-                "INTERNAL_ERROR",
-                "查询结果无法序列化");
-        }
+        countJsonBytes(
+            new ApiDataResponse<>("OK", "ok", traceId, requestId, result),
+            maxSelectResponseBytes());
     }
 
-    private static ApiException responseTooLarge() {
-        return new ApiException(
-            HttpStatus.UNPROCESSABLE_ENTITY,
-            "RESPONSE_TOO_LARGE",
-            "查询响应超过大小上限");
+    private static boolean containsLimitExceeded(Throwable failure) {
+        Throwable current = failure;
+        while (current != null) {
+            if (current instanceof ResponseLimitExceeded) {
+                return true;
+            }
+            current = current.getCause();
+        }
+        return false;
+    }
+
+    private static final class ResponseLimitExceeded extends RuntimeException {
+    }
+
+    private static final class BoundedCountingOutputStream extends OutputStream {
+
+        private long count;
+        private final long limit;
+
+        private BoundedCountingOutputStream(long limit) {
+            this.limit = Math.max(0L, limit);
+        }
+
+        @Override
+        public void write(int value) throws IOException {
+            if (count >= limit) {
+                throw new ResponseLimitExceeded();
+            }
+            count++;
+        }
+
+        @Override
+        public void write(byte[] bytes, int offset, int length) throws IOException {
+            if (length > limit - count) {
+                throw new ResponseLimitExceeded();
+            }
+            count += length;
+        }
+
+        private long count() {
+            return count;
+        }
     }
 }

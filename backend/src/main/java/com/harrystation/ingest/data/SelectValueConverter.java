@@ -36,6 +36,14 @@ public final class SelectValueConverter {
         };
     }
 
+    public static boolean isText(ColumnMetadata column) {
+        return switch (column.sqlType()) {
+            case Types.CHAR, Types.VARCHAR, Types.LONGVARCHAR,
+                Types.NCHAR, Types.NVARCHAR, Types.LONGNVARCHAR -> true;
+            default -> false;
+        };
+    }
+
     public static Object read(ResultSet result, int index, ColumnMetadata column) throws SQLException {
         return switch (column.sqlType()) {
             case Types.TINYINT, Types.SMALLINT, Types.INTEGER -> {
@@ -65,7 +73,8 @@ public final class SelectValueConverter {
                 yield result.wasNull() ? null : value;
             }
             case Types.CHAR, Types.VARCHAR, Types.LONGVARCHAR,
-                Types.NCHAR, Types.NVARCHAR, Types.LONGNVARCHAR -> result.getString(index);
+                Types.NCHAR, Types.NVARCHAR, Types.LONGNVARCHAR -> throw new SQLException(
+                    "Text columns must be read through the bounded reader");
             case Types.DATE -> date(result, index);
             case Types.TIME -> time(result, index);
             case Types.TIME_WITH_TIMEZONE -> timeWithZone(result, index);

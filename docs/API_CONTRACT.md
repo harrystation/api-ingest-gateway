@@ -158,7 +158,8 @@ Step 4 的 JSON 输入插件必须复用 `com.harrystation.ingest.data.parse.Dat
 ```
 
 - SELECT 按真实列类型显式转换：BIGINT、DECIMAL/NUMERIC 序列化为 JSON 字符串；日期时间使用 ISO 字符串；二进制、LOB 和复杂类型返回 422 `TYPE_UNSUPPORTED`。
-- SELECT 读取 `limit+1` 行判断 `truncated`；查询结果或加上统一响应外壳后的 JSON 超过 `data.select.max-response-bytes` 时返回完整错误 422 `RESPONSE_TOO_LARGE`，不输出半截 JSON。
+- SELECT 读取 `limit+1` 行判断 `truncated`；文本列通过字符流分块有界读取，行和最终响应使用带上限的计数输出。查询结果或加上统一响应外壳后的 JSON 超过 `data.select.max-response-bytes` 时返回完整错误 422 `RESPONSE_TOO_LARGE`，不输出半截 JSON。
+- 应用限额只约束网关实际读取、保留和序列化的内容；JDBC 驱动仍可能按自身 fetch/buffer 策略预取行或字段，`setFetchSize` 只是提示，不能保证驱动内部峰值内存也受该预算控制。
 
 ### UPDATE / DELETE
 

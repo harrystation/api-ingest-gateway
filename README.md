@@ -43,7 +43,7 @@ Content-Type: application/json
 - 支持 `INSERT`/`SELECT`/`UPDATE`/`DELETE`；`SELECT` 显式列出 columns，limit 默认 100、最大 1000，读取 `limit+1` 判断 `truncated`；`UPDATE`/`DELETE` 必须有非空 where，主键列和生成列不可更新。
 - where 只支持 AND 数组及 `eq`/`in`/`isNull`/`isNotNull`；最多 20 个条件，单个 in 最多 100 个值，where 绑定参数最多 500。
 - INSERT 同请求各行字段集合必须一致；未知列、生成列/自增列、缺失必填列和类型不匹配会被拒绝；`UPDATE` 主键/生成列和未知列会被拒绝；条件与更新值全部参数化绑定。
-- `SELECT` 结果显式转换类型：BIGINT、DECIMAL/NUMERIC 返回字符串；二进制、LOB 和复杂类型返回 422；结果或最终响应超过 `data.select.max-response-bytes` 返回 422 `RESPONSE_TOO_LARGE`，不输出半截 JSON。
+- `SELECT` 结果显式转换类型：BIGINT、DECIMAL/NUMERIC 返回字符串；二进制、LOB 和复杂类型返回 422；文本列按字符流有界读取，行与最终响应按 JSON 字节有界计数，超过 `data.select.max-response-bytes` 返回 422 `RESPONSE_TOO_LARGE`，不输出半截 JSON。应用预算不保证 JDBC 驱动内部预取/缓冲内存。
 - 有界执行池默认最大并发 10、等待队列 100；队列满返回 429 `DATA_QUEUE_FULL` 和 `Retry-After`。异步超时、错误和完成回调可取消未开始任务；独立排队超时、单源并发限制、接收/排队内存预算和优雅停机在第 6 步补齐。
 
 ### 旧兼容：`POST /api/insert`
