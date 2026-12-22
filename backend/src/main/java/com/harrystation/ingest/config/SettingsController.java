@@ -18,7 +18,7 @@ public class SettingsController {
     public record SettingChange(String key, String value, Long version) {
     }
 
-    public record SettingsUpdateRequest(List<SettingChange> changes) {
+    public record SettingsUpdateRequest(Long version, List<SettingChange> changes) {
     }
 
     private final AdminSettingsService settingsService;
@@ -28,17 +28,23 @@ public class SettingsController {
     }
 
     @GetMapping
-    public List<SystemConfigRow> list() {
+    public AdminSettingsService.SettingsSnapshot list() {
         return settingsService.list();
     }
 
     @PutMapping
-    public List<SystemConfigRow> update(
+    public AdminSettingsService.SettingsSnapshot update(
         @RequestBody SettingsUpdateRequest request,
         @RequestAttribute(AdminAuthInterceptor.CURRENT_USER_ATTRIBUTE) AuthUser actor
     ) {
+        if (request == null || request.version() == null) {
+            throw new com.harrystation.ingest.common.ApiException(
+                org.springframework.http.HttpStatus.BAD_REQUEST,
+                "VALIDATION_ERROR",
+                "缺少设置版本");
+        }
         List<AdminSettingsService.Change> changes = new ArrayList<>();
-        if (request != null && request.changes() != null) {
+        if (request.changes() != null) {
             for (SettingChange change : request.changes()) {
                 if (change != null) {
                     changes.add(new AdminSettingsService.Change(
@@ -48,6 +54,6 @@ public class SettingsController {
                 }
             }
         }
-        return settingsService.update(changes, actor.username());
+        return settingsService.update(changes, actor.username(), request.version());
     }
 }

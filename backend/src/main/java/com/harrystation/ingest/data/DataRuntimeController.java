@@ -6,7 +6,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
-@RequestMapping("/api/admin/data-runtime")
+@RequestMapping({"/api/admin/runtime", "/api/admin/data-runtime"})
 public class DataRuntimeController {
 
     private final DataRuntimeService runtimeService;

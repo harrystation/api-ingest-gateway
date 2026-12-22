@@ -261,6 +261,13 @@ public class DataProcessingService {
         return raw;
     }
 
+    private static String logStatus(ApiException failure) {
+        if (failure == null) {
+            return "SUCCESS";
+        }
+        return "TARGET_RESULT_UNCERTAIN".equals(failure.getCode()) ? "UNCERTAIN" : "FAILED";
+    }
+
     private void recordLog(
         DataTaskContext context,
         AuthenticatedApiToken token,
@@ -288,7 +295,7 @@ public class DataProcessingService {
                 token == null ? context.expectedPluginCode() : token.inputPluginCode(),
                 truncate(tableName, 255),
                 truncate(operation, 16),
-                failure == null ? "SUCCESS" : "FAILED",
+                logStatus(failure),
                 inputRows,
                 returnedRows,
                 affectedRows == null ? null : Math.toIntExact(affectedRows),

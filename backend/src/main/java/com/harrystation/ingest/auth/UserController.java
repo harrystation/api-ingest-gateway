@@ -3,6 +3,7 @@ package com.harrystation.ingest.auth;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
+import com.harrystation.ingest.common.PageResponse;
 import java.util.List;
 import java.util.Map;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -12,6 +13,7 @@ import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestAttribute;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
@@ -49,6 +51,25 @@ public class UserController {
     @GetMapping
     public List<UserResponse> list() {
         return userService.list().stream().map(UserResponse::from).toList();
+    }
+
+    @GetMapping("/page")
+    public PageResponse<UserResponse> page(
+        @RequestParam(defaultValue = "1") int page,
+        @RequestParam(defaultValue = "20") int pageSize,
+        @RequestParam(required = false) String sort,
+        @RequestParam(required = false) String direction,
+        @RequestParam(required = false) String username,
+        @RequestParam(required = false) String role,
+        @RequestParam(required = false) Boolean enabled
+    ) {
+        PageResponse<UserRecord> result = userService.page(
+            page, pageSize, sort, direction, username, role, enabled);
+        return PageResponse.of(
+            result.items().stream().map(UserResponse::from).toList(),
+            result.total(),
+            result.page(),
+            result.pageSize());
     }
 
     @GetMapping("/{id}")

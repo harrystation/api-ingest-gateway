@@ -1,5 +1,6 @@
 package com.harrystation.ingest.apikey;
 
+import com.harrystation.ingest.common.PageResponse;
 import jakarta.validation.Valid;
 import java.util.List;
 import java.util.Map;
@@ -10,6 +11,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
@@ -25,6 +27,19 @@ public class ApiKeyController {
     @GetMapping
     public List<ApiKeyResponse> list() {
         return service.list();
+    }
+
+    @GetMapping("/page")
+    public PageResponse<ApiKeyResponse> page(
+        @RequestParam(defaultValue = "1") int page,
+        @RequestParam(defaultValue = "20") int pageSize,
+        @RequestParam(required = false) String sort,
+        @RequestParam(required = false) String direction,
+        @RequestParam(required = false) String name,
+        @RequestParam(required = false) Long dataSourceId,
+        @RequestParam(required = false) Boolean enabled
+    ) {
+        return service.page(page, pageSize, sort, direction, name, dataSourceId, enabled);
     }
 
     @PostMapping

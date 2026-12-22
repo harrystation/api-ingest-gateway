@@ -1,11 +1,16 @@
 package com.harrystation.ingest.apikey;
 
 import com.harrystation.ingest.common.GeneratedKeys;
+import com.harrystation.ingest.common.PageParams;
+import com.harrystation.ingest.common.PageResponse;
 import java.sql.PreparedStatement;
 import java.sql.Statement;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
@@ -31,6 +36,14 @@ public class ApiKeyRepository {
         toInstant(rs.getTimestamp("updated_at"))
     );
 
+    private static final Map<String, String> SORT_COLUMNS = new LinkedHashMap<>();
+
+    static {
+        SORT_COLUMNS.put("id", "id");
+        SORT_COLUMNS.put("name", "name");
+        SORT_COLUMNS.put("enabled", "enabled");
+    }
+
     private final JdbcTemplate jdbcTemplate;
 
     public ApiKeyRepository(JdbcTemplate jdbcTemplate) {
@@ -39,6 +52,59 @@ public class ApiKeyRepository {
 
     public List<ApiKeyRecord> findAll() {
         return jdbcTemplate.query(SELECT_COLUMNS + " ORDER BY id DESC", ROW_MAPPER);
+    }
+
+    public PageResponse<ApiKeyRecord> page(
+        int page,
+        int pageSize,
+        String sort,
+        String direction,
+        String name,
+        Long dataSourceId,
+        Boolean enabled
+    ) {
+        PageParams params = PageParams.of(
+            page,
+            pageSize,
+            sort,
+            direction,
+            SORT_COLUMNS.keySet(),
+            "id",
+            "desc");
+        StringBuilder where = new StringBuilder(" WHERE 1=1");
+        List<Object> args = new ArrayList<>();
+        if (name != null && !name.isBlank()) {
+            where.append(" AND name LIKE ?");
+            args.add("%" + name.trim() + "%");
+        }
+        if (dataSourceId != null) {
+            where.append(" AND data_source_id = ?");
+            args.add(dataSourceId);
+        }
+        if (enabled != null) {
+            where.append(" AND enabled = ?");
+            args.add(enabled);
+        }
+        Long total = jdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM api_key" + where,
+            Long.class,
+            args.toArray());
+        String order = params.orderBy(SORT_COLUMNS.get(params.sort()));
+        if (!"id".equals(params.sort())) {
+            order += ", id " + ("asc".equals(params.direction()) ? "ASC" : "DESC");
+        }
+        List<Object> pageArgs = new ArrayList<>(args);
+        pageArgs.add(params.pageSize());
+        pageArgs.add(params.offset());
+        List<ApiKeyRecord> items = jdbcTemplate.query(
+            SELECT_COLUMNS + where + " ORDER BY " + order + " LIMIT ? OFFSET ?",
+            ROW_MAPPER,
+            pageArgs.toArray());
+        return PageResponse.of(
+            items,
+            total == null ? 0 : total,
+            params.page(),
+            params.pageSize());
     }
 
     public Optional<ApiKeyRecord> findById(long id) {

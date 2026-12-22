@@ -1,6 +1,8 @@
 package com.harrystation.ingest.auth;
 
+import com.harrystation.ingest.audit.AdminAuditService;
 import com.harrystation.ingest.common.ApiException;
+import com.harrystation.ingest.common.PageResponse;
 import java.util.List;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
@@ -17,6 +19,7 @@ public class UserService {
     private final RefreshTokenRepository refreshTokenRepository;
     private final TransactionTemplate transactionTemplate;
     private final AdminMembershipGuard adminMembershipGuard;
+    private final AdminAuditService auditService;
 
     public UserService(
         UserRepository userRepository,
@@ -24,7 +27,8 @@ public class UserService {
         AuthService authService,
         RefreshTokenRepository refreshTokenRepository,
         TransactionTemplate transactionTemplate,
-        AdminMembershipGuard adminMembershipGuard
+        AdminMembershipGuard adminMembershipGuard,
+        AdminAuditService auditService
     ) {
         this.userRepository = userRepository;
         this.passwordEncoder = passwordEncoder;
@@ -32,10 +36,23 @@ public class UserService {
         this.refreshTokenRepository = refreshTokenRepository;
         this.transactionTemplate = transactionTemplate;
         this.adminMembershipGuard = adminMembershipGuard;
+        this.auditService = auditService;
     }
 
     public List<UserRecord> list() {
         return userRepository.findAll();
+    }
+
+    public PageResponse<UserRecord> page(
+        int page,
+        int pageSize,
+        String sort,
+        String direction,
+        String username,
+        String role,
+        Boolean enabled
+    ) {
+        return userRepository.page(page, pageSize, sort, direction, username, role, enabled);
     }
 
     public UserRecord get(long id) {
@@ -56,9 +73,18 @@ public class UserService {
         }
         String role = normalizeRole(rawRole == null ? "USER" : rawRole);
         String hash = passwordEncoder.encode(requirePassword(password));
+        boolean enabled = rawEnabled == null || rawEnabled;
         try {
-            long id = userRepository.insert(username, hash, role, rawEnabled == null || rawEnabled, true);
-            return get(id);
+            return transactionTemplate.execute(status -> {
+                long id = userRepository.insert(username, hash, role, enabled, true);
+                UserRecord user = get(id);
+                auditService.recordSuccess(
+                    "USER_CREATE",
+                    "user",
+                    Long.toString(id),
+                    "username=" + username + ", role=" + role + ", enabled=" + enabled);
+                return user;
+            });
         } catch (DataIntegrityViolationException ex) {
             throw new ApiException(HttpStatus.CONFLICT, "ALREADY_EXISTS", "用户名已存在");
         }
@@ -97,7 +123,13 @@ public class UserService {
                 // must not leave a refresh path for an old session.
                 refreshTokenRepository.revokeAllForUser(id);
             }
-            return get(id);
+            UserRecord updated = get(id);
+            auditService.recordSuccess(
+                "USER_UPDATE",
+                "user",
+                Long.toString(id),
+                "role=" + updated.role() + ", enabled=" + updated.enabled());
+            return updated;
         });
     }
 

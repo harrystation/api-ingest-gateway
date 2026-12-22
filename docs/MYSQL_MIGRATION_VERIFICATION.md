@@ -4,6 +4,8 @@
 结果：**PASS**  
 环境：隔离的 MySQL 测试实例，数据库版本 `8.3.0`；连接用户 `root@%`；凭据从本地连接配置读取后通过环境变量注入，未写入脚本、命令参数、日志或 Git。
 
+> 本文保留 Step 2 当时的 V1→V2 记录。Step 7 后同一脚本会验证 V1→V5：空库 `migrations=5`，带旧数据升级 `1+4`，并核对 `admin_settings_state` 种子与 V5 六个查询索引；最新结果见 [docs/STEP7_ACCEPTANCE.md](STEP7_ACCEPTANCE.md)。
+
 ## 验证方式
 
 - 每次验证创建两个随机命名的临时 schema（`ingest_mig_empty_*`、`ingest_mig_upgrade_*`），完成后在 `finally` 中删除。

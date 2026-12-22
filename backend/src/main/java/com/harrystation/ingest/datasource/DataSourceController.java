@@ -1,5 +1,6 @@
 package com.harrystation.ingest.datasource;
 
+import com.harrystation.ingest.common.PageResponse;
 import com.harrystation.ingest.metadata.ColumnListResponse;
 import com.harrystation.ingest.metadata.TableListResponse;
 import jakarta.validation.Valid;
@@ -28,6 +29,19 @@ public class DataSourceController {
     @GetMapping
     public List<DataSourceResponse> list() {
         return service.list();
+    }
+
+    @GetMapping("/page")
+    public PageResponse<DataSourceResponse> page(
+        @RequestParam(defaultValue = "1") int page,
+        @RequestParam(defaultValue = "20") int pageSize,
+        @RequestParam(required = false) String sort,
+        @RequestParam(required = false) String direction,
+        @RequestParam(required = false) String name,
+        @RequestParam(required = false) Long driverId,
+        @RequestParam(required = false) Boolean enabled
+    ) {
+        return service.page(page, pageSize, sort, direction, name, driverId, enabled);
     }
 
     @GetMapping("/{id}")

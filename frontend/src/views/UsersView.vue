@@ -5,6 +5,30 @@
       <el-button type="primary" @click="openCreate">新增用户</el-button>
     </div>
 
+    <el-card shadow="never" class="filter-card">
+      <el-form :inline="true" :model="filters">
+        <el-form-item label="用户名">
+          <el-input v-model="filters.username" clearable placeholder="包含匹配" style="width: 160px" />
+        </el-form-item>
+        <el-form-item label="角色">
+          <el-select v-model="filters.role" clearable placeholder="全部" style="width: 120px">
+            <el-option label="USER" value="USER" />
+            <el-option label="ADMIN" value="ADMIN" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="状态">
+          <el-select v-model="filters.enabled" clearable placeholder="全部" style="width: 120px">
+            <el-option label="启用" :value="true" />
+            <el-option label="停用" :value="false" />
+          </el-select>
+        </el-form-item>
+        <el-form-item>
+          <el-button type="primary" @click="load(1)">查询</el-button>
+          <el-button @click="reset">重置</el-button>
+        </el-form-item>
+      </el-form>
+    </el-card>
+
     <el-card shadow="never">
       <el-table :data="items" v-loading="loading" stripe border>
         <el-table-column prop="username" label="用户名" min-width="160" />
@@ -30,6 +54,17 @@
           </template>
         </el-table-column>
       </el-table>
+      <el-pagination
+        class="pager"
+        background
+        layout="total, sizes, prev, pager, next"
+        :total="total"
+        v-model:current-page="page"
+        v-model:page-size="pageSize"
+        :page-sizes="[20, 50, 100]"
+        @current-change="load"
+        @size-change="load(1)"
+      />
     </el-card>
 
     <el-dialog v-model="createVisible" title="新增用户" width="440px" destroy-on-close>
@@ -104,6 +139,10 @@ import { api, errorMessage } from '../api'
 const items = ref([])
 const loading = ref(false)
 const saving = ref(false)
+const page = ref(1)
+const pageSize = ref(20)
+const total = ref(0)
+const filters = reactive({ username: '', role: '', enabled: '' })
 const createVisible = ref(false)
 const editVisible = ref(false)
 const resetVisible = ref(false)
@@ -111,15 +150,31 @@ const createForm = reactive({ username: '', password: '', role: 'USER', enabled:
 const editForm = reactive({ id: '', username: '', role: 'USER', enabled: true })
 const resetForm = reactive({ id: '', username: '', newPassword: '' })
 
-async function load() {
+async function load(targetPage = page.value) {
   loading.value = true
+  page.value = targetPage
   try {
-    items.value = await api.listUsers()
+    const result = await api.listUsersPage({
+      page: targetPage,
+      pageSize: pageSize.value,
+      sort: 'id',
+      direction: 'asc',
+      username: filters.username || undefined,
+      role: filters.role || undefined,
+      enabled: filters.enabled === '' ? undefined : filters.enabled,
+    })
+    items.value = result.items || []
+    total.value = result.total || 0
   } catch (error) {
     ElMessage.error(errorMessage(error))
   } finally {
     loading.value = false
   }
+}
+
+function reset() {
+  Object.assign(filters, { username: '', role: '', enabled: '' })
+  load(1)
 }
 
 function openCreate() {
@@ -179,5 +234,16 @@ async function resetPassword() {
   }
 }
 
-onMounted(load)
+onMounted(() => load(1))
 </script>
+
+<style scoped>
+.filter-card {
+  margin-bottom: 16px;
+}
+
+.pager {
+  margin-top: 12px;
+  justify-content: flex-end;
+}
+</style>

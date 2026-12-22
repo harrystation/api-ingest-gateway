@@ -14,10 +14,11 @@ public record DriverResponse(
     String jarFileName,
     Long jarSizeBytes,
     String jarSha256,
+    long dataSourceCount,
     Instant createdAt,
     Instant updatedAt
 ) {
-    public static DriverResponse from(JdbcDriverRecord record) {
+    public static DriverResponse from(JdbcDriverRecord record, long dataSourceCount) {
         return new DriverResponse(
             Long.toString(record.id()),
             record.code(),
@@ -30,7 +31,12 @@ public record DriverResponse(
             record.jarOriginalName(),
             record.jarSizeBytes(),
             record.jarSha256(),
+            dataSourceCount,
             record.createdAt(),
             record.updatedAt());
+    }
+
+    public static DriverResponse from(JdbcDriverRecord record) {
+        return from(record, 0);
     }
 }

@@ -5,6 +5,24 @@
       <el-button type="primary" @click="openCreate">创建 API Key</el-button>
     </div>
 
+    <el-card shadow="never" class="filter-card">
+      <el-form :inline="true" :model="filters">
+        <el-form-item label="名称">
+          <el-input v-model="filters.name" clearable placeholder="包含匹配" style="width: 160px" />
+        </el-form-item>
+        <el-form-item label="状态">
+          <el-select v-model="filters.enabled" clearable placeholder="全部" style="width: 120px">
+            <el-option label="启用" :value="true" />
+            <el-option label="停用" :value="false" />
+          </el-select>
+        </el-form-item>
+        <el-form-item>
+          <el-button type="primary" @click="loadKeys(1)">查询</el-button>
+          <el-button @click="resetFilter">重置</el-button>
+        </el-form-item>
+      </el-form>
+    </el-card>
+
     <el-card shadow="never">
       <el-table :data="items" v-loading="loading" stripe border>
         <el-table-column prop="name" label="名称" min-width="140" />
@@ -31,6 +49,17 @@
           </template>
         </el-table-column>
       </el-table>
+      <el-pagination
+        class="pager"
+        background
+        layout="total, sizes, prev, pager, next"
+        :total="total"
+        v-model:current-page="page"
+        v-model:page-size="pageSize"
+        :page-sizes="[20, 50, 100]"
+        @current-change="loadKeys"
+        @size-change="loadKeys(1)"
+      />
     </el-card>
 
     <el-dialog
@@ -108,6 +137,10 @@ const items = ref([])
 const datasources = ref([])
 const tables = ref([])
 const loading = ref(false)
+const page = ref(1)
+const pageSize = ref(20)
+const total = ref(0)
+const filters = reactive({ name: '', enabled: '' })
 const tablesLoading = ref(false)
 const dialogVisible = ref(false)
 const rawKeyDialog = ref(false)
@@ -141,15 +174,30 @@ async function loadDatasources() {
   datasources.value = await api.listDatasources()
 }
 
-async function loadKeys() {
+async function loadKeys(targetPage = page.value) {
   loading.value = true
+  page.value = targetPage
   try {
-    items.value = await api.listApiKeys()
+    const result = await api.listApiKeysPage({
+      page: targetPage,
+      pageSize: pageSize.value,
+      sort: 'id',
+      direction: 'desc',
+      name: filters.name || undefined,
+      enabled: filters.enabled === '' ? undefined : filters.enabled,
+    })
+    items.value = result.items || []
+    total.value = result.total || 0
   } catch (error) {
     ElMessage.error(errorMessage(error))
   } finally {
     loading.value = false
   }
+}
+
+function resetFilter() {
+  Object.assign(filters, { name: '', enabled: '' })
+  loadKeys(1)
 }
 
 async function loadTables(datasourceId) {
@@ -259,11 +307,20 @@ onMounted(async () => {
   } catch (error) {
     ElMessage.error(errorMessage(error))
   }
-  await loadKeys()
+  await loadKeys(1)
 })
 </script>
 
 <style scoped>
+.filter-card {
+  margin-bottom: 16px;
+}
+
+.pager {
+  margin-top: 12px;
+  justify-content: flex-end;
+}
+
 .table-tag {
   margin: 2px 4px 2px 0;
 }

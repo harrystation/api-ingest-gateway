@@ -421,6 +421,7 @@ class DriverAndDataSourceApiTests {
             String responseBody = detail.getResponse().getContentAsString();
             assertFalse(responseBody.contains("legacy-secret"));
             assertTrue(objectMapper.readTree(responseBody).get("jdbcUrl").asText().contains("***@"));
+            assertTrue(objectMapper.readTree(responseBody).get("jdbcUrlMasked").asBoolean());
         } finally {
             mockMvc.perform(delete("/api/admin/datasources/{id}", legacyId)
                     .header("Authorization", auth()))

@@ -15,6 +15,7 @@ import SettingsView from './views/SettingsView.vue'
 import RuntimeStatusView from './views/RuntimeStatusView.vue'
 import AuditLogsView from './views/AuditLogsView.vue'
 import CleanupRunsView from './views/CleanupRunsView.vue'
+import InputCapabilitiesView from './views/InputCapabilitiesView.vue'
 
 const routes = [
   { path: '/login', component: LoginView, meta: { public: true } },
@@ -33,6 +34,7 @@ const routes = [
       { path: 'logs', component: LogsView },
       { path: 'users', component: UsersView },
       { path: 'settings', component: SettingsView },
+      { path: 'input-plugins', component: InputCapabilitiesView },
       { path: 'runtime', component: RuntimeStatusView },
       { path: 'audit-logs', component: AuditLogsView },
       { path: 'cleanup-runs', component: CleanupRunsView },

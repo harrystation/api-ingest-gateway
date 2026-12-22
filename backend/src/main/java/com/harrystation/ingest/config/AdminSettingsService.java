@@ -1,16 +1,20 @@
 package com.harrystation.ingest.config;
 
+import com.harrystation.ingest.audit.AdminAuditService;
+import com.harrystation.ingest.cleanup.CleanupScheduleState;
 import com.harrystation.ingest.common.ApiException;
 import com.harrystation.ingest.data.DataExecutionPool;
 import com.harrystation.ingest.data.DataRuntimeService;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -19,10 +23,10 @@ import org.springframework.scheduling.support.CronExpression;
 import org.springframework.stereotype.Service;
 
 /**
- * Administration settings center. It exposes safe system_config rows, applies
- * the same hard limits as the consuming services, and persists multi-key edits
- * with optimistic version checks. Secrets belong in environment variables and
- * are never exposed or editable through this endpoint.
+ * Administration settings center. It exposes registered safe system_config
+ * rows, persists multi-key edits with row and global version checks, and
+ * reports persisted/default/effective/pending-restart values. Secrets belong in
+ * environment variables and are never exposed or editable here.
  */
 @Service
 public class AdminSettingsService {
@@ -30,56 +34,62 @@ public class AdminSettingsService {
     public record Change(String key, String value, Long version) {
     }
 
-    public record IntRule(int min, int max) {
+    public record SettingView(
+        String key,
+        String value,
+        String defaultValue,
+        String effectiveValue,
+        String valueType,
+        String groupName,
+        String description,
+        boolean restartRequired,
+        boolean dynamic,
+        boolean pendingRestart,
+        long version,
+        String updatedBy,
+        Instant updatedAt
+    ) {
+    }
+
+    public record SettingsSnapshot(
+        long version,
+        List<SettingView> items
+    ) {
     }
 
     private static final Logger log = LoggerFactory.getLogger(AdminSettingsService.class);
     private static final Pattern SENSITIVE_KEY =
         Pattern.compile("(?i)(password|secret|credential|private[._-]?key|token|api[._-]?key)");
 
-    private static final Map<String, IntRule> INT_RULES = new LinkedHashMap<>();
-
-    static {
-        INT_RULES.put(ConfigKeys.AUTH_ACCESS_TTL_MINUTES, new IntRule(1, 1440));
-        INT_RULES.put(ConfigKeys.AUTH_REFRESH_TTL_DAYS, new IntRule(1, 365));
-        INT_RULES.put(ConfigKeys.AUTH_LOGIN_MAX_FAILURES, new IntRule(1, 100));
-        INT_RULES.put(ConfigKeys.AUTH_LOGIN_LOCK_MINUTES, new IntRule(1, 1440));
-        INT_RULES.put(ConfigKeys.DATA_MAX_INSERT_ROWS, new IntRule(1, 10_000));
-        INT_RULES.put(ConfigKeys.DATA_SELECT_DEFAULT_LIMIT, new IntRule(1, 1000));
-        INT_RULES.put(ConfigKeys.DATA_SELECT_MAX_LIMIT, new IntRule(1, 1000));
-        INT_RULES.put(ConfigKeys.DATA_SELECT_MAX_RESPONSE_BYTES, new IntRule(1, 5_242_880));
-        INT_RULES.put(ConfigKeys.DATASOURCE_DEFAULT_CONCURRENCY, new IntRule(1, 100));
-        INT_RULES.put(ConfigKeys.DATASOURCE_POOL_MAX, new IntRule(1, 100));
-        INT_RULES.put(ConfigKeys.DATASOURCE_POOL_MIN, new IntRule(0, 100));
-        INT_RULES.put(ConfigKeys.DRIVER_UPLOAD_MAX_SIZE_MB, new IntRule(1, 1024));
-        INT_RULES.put(ConfigKeys.METADATA_CACHE_TTL_SECONDS, new IntRule(0, 86_400));
-        INT_RULES.put(ConfigKeys.LOG_CALL_RETENTION_DAYS, new IntRule(1, 3650));
-        INT_RULES.put(ConfigKeys.LOG_AUDIT_RETENTION_DAYS, new IntRule(1, 3650));
-        INT_RULES.put(ConfigKeys.CLEANUP_BATCH_SIZE, new IntRule(1, 10_000));
-    }
-
     private final SystemConfigService configService;
     private final DataRuntimeService dataRuntimeService;
     private final DataExecutionPool executionPool;
+    private final CleanupScheduleState cleanupScheduleState;
+    private final AdminAuditService auditService;
 
     public AdminSettingsService(
         SystemConfigService configService,
         DataRuntimeService dataRuntimeService,
-        DataExecutionPool executionPool
+        DataExecutionPool executionPool,
+        CleanupScheduleState cleanupScheduleState,
+        AdminAuditService auditService
     ) {
         this.configService = configService;
         this.dataRuntimeService = dataRuntimeService;
         this.executionPool = executionPool;
+        this.cleanupScheduleState = cleanupScheduleState;
+        this.auditService = auditService;
     }
 
-    public List<SystemConfigRow> list() {
-        return configService.list().stream()
-            .filter(row -> !isSensitive(row.key()))
-            .sorted(Comparator.comparing(SystemConfigRow::groupName).thenComparing(SystemConfigRow::key))
-            .toList();
+    public SettingsSnapshot list() {
+        return snapshot();
     }
 
-    public List<SystemConfigRow> update(List<Change> changes, String updatedBy) {
+    public SettingsSnapshot update(
+        List<Change> changes,
+        String updatedBy,
+        long expectedSettingsVersion
+    ) {
         if (changes == null || changes.isEmpty()) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "设置项不能为空");
         }
@@ -110,6 +120,9 @@ public class AdminSettingsService {
             if (!seen.add(key)) {
                 throw new ApiException(HttpStatus.BAD_REQUEST, "设置项重复: " + key);
             }
+            if (!SettingsCatalog.contains(key)) {
+                throw new ApiException(HttpStatus.BAD_REQUEST, "未注册的设置项: " + key);
+            }
             if (isSensitive(key)) {
                 throw new ApiException(HttpStatus.BAD_REQUEST, "敏感设置项不允许通过配置中心修改");
             }
@@ -135,27 +148,74 @@ public class AdminSettingsService {
         }
         validateCrossRules(effective);
 
-        List<SystemConfigRow> updated = configService.updateValuesVersioned(versioned, updatedBy);
+        String keySummary = String.join(",", seen.stream().sorted().toList());
+        configService.updateValuesVersioned(
+            versioned,
+            updatedBy,
+            expectedSettingsVersion,
+            () -> auditService.recordSuccess("SETTINGS_UPDATE", "settings", null, "keys=" + keySummary));
         if (!runtimeChanges.isEmpty()) {
             executionPool.refreshConfiguration();
         }
         log.info("Admin settings updated: keys={}, updatedBy={}", seen, updatedBy);
-        return updated;
+        return snapshot();
+    }
+
+    private SettingsSnapshot snapshot() {
+        List<SystemConfigRow> rows = configService.list().stream()
+            .filter(row -> SettingsCatalog.contains(row.key()))
+            .filter(row -> !isSensitive(row.key()))
+            .sorted(Comparator.comparing(SystemConfigRow::groupName).thenComparing(SystemConfigRow::key))
+            .toList();
+        Map<String, String> runtimeEffective = dataRuntimeService.effectiveValues();
+        String cleanupCron = cleanupScheduleState.activeCron();
+        List<SettingView> items = new ArrayList<>();
+        for (SystemConfigRow row : rows) {
+            SettingsCatalog.Definition definition = SettingsCatalog.find(row.key());
+            String effectiveValue;
+            if (ConfigKeys.CLEANUP_SCHEDULE.equals(row.key())) {
+                effectiveValue = cleanupCron;
+            } else if (runtimeEffective.containsKey(row.key())) {
+                effectiveValue = runtimeEffective.get(row.key());
+            } else {
+                effectiveValue = row.value();
+            }
+            boolean pendingRestart = row.restartRequired()
+                && !Objects.equals(row.value(), effectiveValue);
+            items.add(new SettingView(
+                row.key(),
+                row.value(),
+                definition == null ? null : definition.defaultValue(),
+                effectiveValue,
+                row.valueType(),
+                row.groupName(),
+                row.description(),
+                row.restartRequired(),
+                !row.restartRequired(),
+                pendingRestart,
+                row.version(),
+                row.updatedBy(),
+                row.updatedAt()));
+        }
+        return new SettingsSnapshot(configService.settingsVersion(), items);
     }
 
     private String validateNonRuntime(SystemConfigRow row, String value) {
         String key = row.key();
-        if (ConfigKeys.AUTH_REGISTRATION_ENABLED.equals(key)) {
+        SettingsCatalog.Definition definition = SettingsCatalog.find(key);
+        if (definition == null) {
+            throw validation("未注册的设置项: " + key);
+        }
+        if (definition.kind() == SettingsCatalog.ValueKind.BOOL) {
             if (!"true".equalsIgnoreCase(value) && !"false".equalsIgnoreCase(value)) {
                 throw validation("设置项类型不正确: " + key);
             }
             return Boolean.toString(Boolean.parseBoolean(value));
         }
-        IntRule rule = INT_RULES.get(key);
-        if (rule != null) {
+        if (definition.kind() == SettingsCatalog.ValueKind.INT) {
             int parsed = parseInteger(key, value);
-            if (parsed < rule.min() || parsed > rule.max()) {
-                throw validation(key + " 范围为 " + rule.min() + "-" + rule.max());
+            if (parsed < definition.min() || parsed > definition.max()) {
+                throw validation(key + " 范围为 " + definition.min() + "-" + definition.max());
             }
             return Integer.toString(parsed);
         }

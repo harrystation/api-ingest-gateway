@@ -71,4 +71,24 @@ public class SystemConfigRepository {
             key,
             expectedVersion);
     }
+
+    public long settingsVersion() {
+        Long version = jdbcTemplate.queryForObject(
+            "SELECT version FROM admin_settings_state WHERE id = 1",
+            Long.class);
+        return version == null ? 0L : version;
+    }
+
+    public long lockSettingsVersion() {
+        Long version = jdbcTemplate.queryForObject(
+            "SELECT version FROM admin_settings_state WHERE id = 1 FOR UPDATE",
+            Long.class);
+        return version == null ? 0L : version;
+    }
+
+    public int incrementSettingsVersion(long expectedVersion) {
+        return jdbcTemplate.update(
+            "UPDATE admin_settings_state SET version = version + 1 WHERE id = 1 AND version = ?",
+            expectedVersion);
+    }
 }

@@ -77,12 +77,60 @@ public class DataRuntimeService {
 
     public Map<String, Object> snapshot() {
         Map<String, Object> snapshot = new LinkedHashMap<>();
-        snapshot.put("configuration", configuration());
+        Map<String, String> configuration = configurationValues();
+        Map<String, String> effective = effectiveValues();
+        snapshot.put("configuration", configuration);
+        snapshot.put("effectiveConfiguration", effective);
+        snapshot.put("pendingRestart", pendingRestart(configuration, effective));
         snapshot.put("restartRequired", restartRequired());
         snapshot.put("draining", executionPool.isDraining());
         snapshot.put("metrics", metrics());
         snapshot.put("connectionPools", dataSourceRegistry.poolMetrics());
         return snapshot;
+    }
+
+    /**
+     * Current process-effective values for keys read on startup or on each
+     * event. These differ from persisted values only for restart-required
+     * keys.
+     */
+    public Map<String, String> effectiveValues() {
+        Map<String, String> values = new LinkedHashMap<>();
+        values.put(ConfigKeys.DATA_EXECUTION_QUEUE_CAPACITY, Integer.toString(settings.queueCapacity()));
+        values.put(
+            ConfigKeys.DATA_EXECUTION_QUEUE_MEMORY_MB,
+            Long.toString(settings.queueMemoryBytes() / MIB));
+        values.put(ConfigKeys.DATA_INTAKE_MEMORY_MB, Long.toString(settings.intakeMemoryBytes() / MIB));
+        values.put(
+            ConfigKeys.SERVER_ASYNC_TIMEOUT_SECONDS,
+            Integer.toString(settings.asyncTimeoutSeconds()));
+        values.put(
+            ConfigKeys.DATA_EXECUTION_MAX_CONCURRENCY,
+            Integer.toString(settings.globalMaxConcurrency()));
+        values.put(
+            ConfigKeys.DATA_EXECUTION_QUEUE_TIMEOUT_SECONDS,
+            Integer.toString(settings.queueTimeoutSeconds()));
+        values.put(ConfigKeys.DATA_EXECUTION_RETRY_AFTER_SECONDS, Integer.toString(settings.retryAfterSeconds()));
+        values.put(ConfigKeys.DATA_INTAKE_MAX_CONCURRENT, Integer.toString(settings.intakeMaxConcurrent()));
+        values.put(
+            ConfigKeys.DATA_STATEMENT_TIMEOUT_SECONDS,
+            Integer.toString(settings.statementTimeoutSeconds()));
+        values.put(
+            ConfigKeys.DATA_EXECUTION_BUDGET_SECONDS,
+            Integer.toString(settings.executionBudgetSeconds()));
+        values.put(
+            ConfigKeys.DATA_SHUTDOWN_DRAIN_SECONDS,
+            Long.toString(settings.shutdownDrainMillis() / 1000L));
+        values.put(
+            ConfigKeys.DATA_MAX_JSON_BYTES,
+            Integer.toString(Math.max(
+                1,
+                Math.min(configService.getInt(ConfigKeys.DATA_MAX_JSON_BYTES, 5_242_880), 5_242_880))));
+        return values;
+    }
+
+    public Map<String, Boolean> pendingRestart() {
+        return pendingRestart(configurationValues(), effectiveValues());
     }
 
     public void update(Map<String, String> values, String updatedBy) {
@@ -146,13 +194,24 @@ public class DataRuntimeService {
         validateCrossValues(proposed);
     }
 
-    private Map<String, Object> configuration() {
+    private Map<String, String> configurationValues() {
         Map<String, Integer> current = currentValues();
-        Map<String, Object> configuration = new LinkedHashMap<>();
+        Map<String, String> configuration = new LinkedHashMap<>();
         for (String key : RANGES.keySet()) {
-            configuration.put(key, current.get(key));
+            configuration.put(key, Integer.toString(current.get(key)));
         }
         return configuration;
+    }
+
+    private static Map<String, Boolean> pendingRestart(
+        Map<String, String> persisted,
+        Map<String, String> effective
+    ) {
+        Map<String, Boolean> pending = new LinkedHashMap<>();
+        for (String key : persisted.keySet()) {
+            pending.put(key, !java.util.Objects.equals(persisted.get(key), effective.get(key)));
+        }
+        return pending;
     }
 
     private Map<String, Boolean> restartRequired() {
@@ -216,6 +275,7 @@ public class DataRuntimeService {
         result.put("queueMemoryLimitBytes", bodyBudget.retainedLimitBytes());
         result.put("retainedBodyBytes", bodyBudget.retainedBytes());
         result.put("sourceActive", metrics.sourceActive());
+        result.put("sourceLimits", executionPool.sourceLimits());
         result.put("executedCount", metrics.executedCount());
         result.put("queueWaitNanosTotal", metrics.queueWaitNanosTotal());
         result.put("executionNanosTotal", metrics.executionNanosTotal());

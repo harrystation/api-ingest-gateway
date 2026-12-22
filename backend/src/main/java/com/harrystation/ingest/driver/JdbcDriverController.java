@@ -2,6 +2,7 @@ package com.harrystation.ingest.driver;
 
 import com.harrystation.ingest.auth.AdminAuthInterceptor;
 import com.harrystation.ingest.auth.AuthUser;
+import com.harrystation.ingest.common.PageResponse;
 import jakarta.validation.Valid;
 import java.util.List;
 import java.util.Map;
@@ -31,6 +32,19 @@ public class JdbcDriverController {
     @GetMapping
     public List<DriverResponse> list() {
         return service.list();
+    }
+
+    @GetMapping("/page")
+    public PageResponse<DriverResponse> page(
+        @RequestParam(defaultValue = "1") int page,
+        @RequestParam(defaultValue = "20") int pageSize,
+        @RequestParam(required = false) String sort,
+        @RequestParam(required = false) String direction,
+        @RequestParam(required = false) String code,
+        @RequestParam(required = false) String name,
+        @RequestParam(required = false) Boolean enabled
+    ) {
+        return service.page(page, pageSize, sort, direction, code, name, enabled);
     }
 
     @GetMapping("/{id}")

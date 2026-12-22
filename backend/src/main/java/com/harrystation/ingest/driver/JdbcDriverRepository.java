@@ -1,10 +1,15 @@
 package com.harrystation.ingest.driver;
 
 import com.harrystation.ingest.common.GeneratedKeys;
+import com.harrystation.ingest.common.PageParams;
+import com.harrystation.ingest.common.PageResponse;
 import java.sql.PreparedStatement;
 import java.sql.Statement;
 import java.sql.Timestamp;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
@@ -46,6 +51,15 @@ public class JdbcDriverRepository {
             updatedAt == null ? null : updatedAt.toInstant());
     };
 
+    private static final Map<String, String> SORT_COLUMNS = new LinkedHashMap<>();
+
+    static {
+        SORT_COLUMNS.put("id", "d.id");
+        SORT_COLUMNS.put("code", "d.code");
+        SORT_COLUMNS.put("name", "d.name");
+        SORT_COLUMNS.put("enabled", "d.enabled");
+    }
+
     private final JdbcTemplate jdbcTemplate;
 
     public JdbcDriverRepository(JdbcTemplate jdbcTemplate) {
@@ -56,6 +70,59 @@ public class JdbcDriverRepository {
         return jdbcTemplate.query(
             SELECT_COLUMNS + " ORDER BY d.builtin DESC, d.code",
             ROW_MAPPER);
+    }
+
+    public PageResponse<JdbcDriverRecord> page(
+        int page,
+        int pageSize,
+        String sort,
+        String direction,
+        String code,
+        String name,
+        Boolean enabled
+    ) {
+        PageParams params = PageParams.of(
+            page,
+            pageSize,
+            sort,
+            direction,
+            SORT_COLUMNS.keySet(),
+            "id",
+            "asc");
+        StringBuilder where = new StringBuilder(" WHERE 1=1");
+        List<Object> args = new ArrayList<>();
+        if (code != null && !code.isBlank()) {
+            where.append(" AND d.code LIKE ?");
+            args.add("%" + code.trim() + "%");
+        }
+        if (name != null && !name.isBlank()) {
+            where.append(" AND d.name LIKE ?");
+            args.add("%" + name.trim() + "%");
+        }
+        if (enabled != null) {
+            where.append(" AND d.enabled = ?");
+            args.add(enabled);
+        }
+        Long total = jdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM jdbc_driver d" + where,
+            Long.class,
+            args.toArray());
+        String order = params.orderBy(SORT_COLUMNS.get(params.sort()));
+        if (!"id".equals(params.sort())) {
+            order += ", d.id " + ("asc".equals(params.direction()) ? "ASC" : "DESC");
+        }
+        List<Object> pageArgs = new ArrayList<>(args);
+        pageArgs.add(params.pageSize());
+        pageArgs.add(params.offset());
+        List<JdbcDriverRecord> items = jdbcTemplate.query(
+            SELECT_COLUMNS + where + " ORDER BY " + order + " LIMIT ? OFFSET ?",
+            ROW_MAPPER,
+            pageArgs.toArray());
+        return PageResponse.of(
+            items,
+            total == null ? 0 : total,
+            params.page(),
+            params.pageSize());
     }
 
     public Optional<JdbcDriverRecord> findById(long id) {

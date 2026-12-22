@@ -20,26 +20,32 @@ public class CleanupSchedulingConfig implements SchedulingConfigurer {
 
     private final RetentionCleanupService cleanupService;
     private final SystemConfigService configService;
+    private final CleanupScheduleState scheduleState;
 
     public CleanupSchedulingConfig(
         RetentionCleanupService cleanupService,
-        SystemConfigService configService
+        SystemConfigService configService,
+        CleanupScheduleState scheduleState
     ) {
         this.cleanupService = cleanupService;
         this.configService = configService;
+        this.scheduleState = scheduleState;
     }
 
     @Override
     public void configureTasks(ScheduledTaskRegistrar registrar) {
         String schedule = configService.getString(ConfigKeys.CLEANUP_SCHEDULE, DEFAULT_SCHEDULE);
         CronTrigger trigger;
+        String active = schedule;
         try {
             trigger = new CronTrigger(schedule, UTC);
         } catch (IllegalArgumentException ex) {
             log.error("Invalid cleanup.schedule '{}', falling back to default '{}'", schedule, DEFAULT_SCHEDULE);
+            active = DEFAULT_SCHEDULE;
             trigger = new CronTrigger(DEFAULT_SCHEDULE, UTC);
         }
+        scheduleState.setActiveCron(active);
         registrar.addCronTask(new CronTask(cleanupService::runScheduled, trigger));
-        log.info("Cleanup schedule registered: cron='{}', zone=UTC", schedule);
+        log.info("Cleanup schedule registered: cron='{}', zone=UTC", active);
     }
 }

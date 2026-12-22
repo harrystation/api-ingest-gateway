@@ -232,6 +232,11 @@ export const api = {
     return data
   },
 
+  async listDriversPage(params = {}) {
+    const { data } = await client.get('/api/admin/jdbc-drivers/page', { params })
+    return data
+  },
+
   async uploadDriver(formData) {
     const { data } = await client.post('/api/admin/jdbc-drivers/upload', formData)
     return data
@@ -249,6 +254,11 @@ export const api = {
 
   async listDatasources() {
     const { data } = await client.get('/api/admin/datasources')
+    return data
+  },
+
+  async listDatasourcesPage(params = {}) {
+    const { data } = await client.get('/api/admin/datasources/page', { params })
     return data
   },
 
@@ -299,6 +309,11 @@ export const api = {
     return data
   },
 
+  async listTokensPage(params = {}) {
+    const { data } = await client.get('/api/admin/tokens/page', { params })
+    return data
+  },
+
   async getToken(id) {
     const { data } = await client.get(`/api/admin/tokens/${id}`)
     return data
@@ -330,6 +345,11 @@ export const api = {
     return data
   },
 
+  async listApiKeysPage(params = {}) {
+    const { data } = await client.get('/api/admin/api-keys/page', { params })
+    return data
+  },
+
   async createApiKey(payload) {
     const { data } = await client.post('/api/admin/api-keys', payload)
     return data
@@ -350,6 +370,11 @@ export const api = {
     return data
   },
 
+  async listLogsPage(params = {}) {
+    const { data } = await client.get('/api/admin/logs/page', { params })
+    return data
+  },
+
   async listDataCallLogs(params = {}) {
     const { data } = await client.get('/api/admin/data-call-logs', { params })
     return data
@@ -360,13 +385,13 @@ export const api = {
     return data
   },
 
-  async updateSettings(changes) {
-    const { data } = await client.put('/api/admin/settings', { changes })
+  async updateSettings(version, changes) {
+    const { data } = await client.put('/api/admin/settings', { version, changes })
     return data
   },
 
   async getDataRuntime() {
-    const { data } = await client.get('/api/admin/data-runtime')
+    const { data } = await client.get('/api/admin/runtime')
     return data
   },
 
@@ -375,8 +400,8 @@ export const api = {
     return data
   },
 
-  async listCleanupRuns(limit = 100) {
-    const { data } = await client.get('/api/admin/cleanup-runs', { params: { limit } })
+  async listCleanupRuns(params = {}) {
+    const { data } = await client.get('/api/admin/cleanup-runs', { params })
     return data
   },
 
@@ -387,6 +412,11 @@ export const api = {
 
   async listUsers() {
     const { data } = await client.get('/api/admin/users')
+    return data
+  },
+
+  async listUsersPage(params = {}) {
+    const { data } = await client.get('/api/admin/users/page', { params })
     return data
   },
 

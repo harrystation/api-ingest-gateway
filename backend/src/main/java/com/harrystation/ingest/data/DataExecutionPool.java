@@ -322,6 +322,19 @@ public class DataExecutionPool {
         return settings.globalMaxConcurrency();
     }
 
+    public java.util.Map<Long, Integer> sourceLimits() {
+        lock.lock();
+        try {
+            java.util.Map<Long, Integer> limits = new java.util.LinkedHashMap<>();
+            for (java.util.Map.Entry<Long, SourceState> entry : sources.entrySet()) {
+                limits.put(entry.getKey(), entry.getValue().limit);
+            }
+            return limits;
+        } finally {
+            lock.unlock();
+        }
+    }
+
     public int queueCapacity() {
         return settings.queueCapacity();
     }

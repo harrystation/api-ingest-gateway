@@ -5,17 +5,56 @@
       <el-button type="primary" @click="openCreate">创建 Token</el-button>
     </div>
 
+    <el-card shadow="never" class="filter-card">
+      <el-form :inline="true" :model="filters">
+        <el-form-item label="名称">
+          <el-input v-model="filters.name" clearable placeholder="包含匹配" style="width: 160px" />
+        </el-form-item>
+        <el-form-item label="数据源">
+          <el-select v-model="filters.dataSourceId" clearable placeholder="全部" style="width: 180px">
+            <el-option
+              v-for="ds in datasources"
+              :key="ds.id"
+              :label="ds.name"
+              :value="ds.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="启用">
+          <el-select v-model="filters.enabled" clearable placeholder="全部" style="width: 110px">
+            <el-option label="启用" :value="true" />
+            <el-option label="停用" :value="false" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="撤销">
+          <el-select v-model="filters.revoked" clearable placeholder="全部" style="width: 110px">
+            <el-option label="已撤销" :value="true" />
+            <el-option label="未撤销" :value="false" />
+          </el-select>
+        </el-form-item>
+        <el-form-item>
+          <el-button type="primary" @click="load(1)">查询</el-button>
+          <el-button @click="resetFilter">重置</el-button>
+        </el-form-item>
+      </el-form>
+    </el-card>
+
     <el-card shadow="never">
       <el-table :data="items" v-loading="loading" stripe border>
-        <el-table-column prop="name" label="名称" min-width="150" />
-        <el-table-column prop="tokenPrefix" label="前缀" width="130" />
-        <el-table-column label="数据源" min-width="150">
+        <el-table-column prop="name" label="名称" min-width="140" />
+        <el-table-column prop="tokenPrefix" label="前缀" width="120" />
+        <el-table-column label="数据源" min-width="140">
           <template #default="{ row }">{{ datasourceName(row.dataSourceId) }}</template>
         </el-table-column>
-        <el-table-column label="插件" width="90">
+        <el-table-column label="插件" width="80">
           <template #default="{ row }">{{ pluginName(row.inputPluginCode) }}</template>
         </el-table-column>
-        <el-table-column label="允许表" min-width="220">
+        <el-table-column label="状态" width="90">
+          <template #default="{ row }">
+            <el-tag :type="statusType(row)">{{ statusText(row) }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="允许表" min-width="170">
           <template #default="{ row }">
             <el-tag v-for="table in row.allowedTables" :key="tableKey(table)" size="small" class="tag">
               {{ tableLabel(table) }}
@@ -23,22 +62,17 @@
             <span v-if="!row.allowedTables?.length" class="muted">未配置</span>
           </template>
         </el-table-column>
-        <el-table-column label="允许操作" min-width="210">
+        <el-table-column label="允许操作" min-width="140">
           <template #default="{ row }">
             <el-tag v-for="operation in row.allowedOperations" :key="operation" size="small" class="tag">
               {{ operation }}
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="状态" width="100">
-          <template #default="{ row }">
-            <el-tag :type="statusType(row)">{{ statusText(row) }}</el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column label="到期时间" width="180">
+        <el-table-column label="到期时间" width="160">
           <template #default="{ row }">{{ formatTime(row.expiresAt) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="220" fixed="right">
+        <el-table-column label="操作" width="180" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" :disabled="row.revoked" @click="openEdit(row)">编辑</el-button>
             <el-button link type="primary" :disabled="row.revoked || row.expired" @click="rotate(row)">轮换</el-button>
@@ -46,6 +80,17 @@
           </template>
         </el-table-column>
       </el-table>
+      <el-pagination
+        class="pager"
+        background
+        layout="total, sizes, prev, pager, next"
+        :total="total"
+        v-model:current-page="page"
+        v-model:page-size="pageSize"
+        :page-sizes="[20, 50, 100]"
+        @current-change="load"
+        @size-change="load(1)"
+      />
     </el-card>
 
     <el-dialog
@@ -151,6 +196,10 @@ const datasources = ref([])
 const plugins = ref([])
 const tableOptions = ref([])
 const loading = ref(false)
+const page = ref(1)
+const pageSize = ref(20)
+const total = ref(0)
+const filters = reactive({ name: '', dataSourceId: '', enabled: '', revoked: '' })
 const tablesLoading = ref(false)
 const saving = ref(false)
 const dialogVisible = ref(false)
@@ -222,22 +271,38 @@ function statusType(row) {
   return row.enabled ? 'success' : 'info'
 }
 
-async function load() {
+async function load(targetPage = page.value) {
   loading.value = true
+  page.value = targetPage
   try {
-    const [datasourceItems, pluginItems, tokenItems] = await Promise.all([
+    const [datasourceItems, pluginItems, pageResult] = await Promise.all([
       api.listDatasources(),
       api.listInputPlugins(),
-      api.listTokens(),
+      api.listTokensPage({
+        page: targetPage,
+        pageSize: pageSize.value,
+        sort: 'id',
+        direction: 'desc',
+        name: filters.name || undefined,
+        dataSourceId: filters.dataSourceId || undefined,
+        enabled: filters.enabled === '' ? undefined : filters.enabled,
+        revoked: filters.revoked === '' ? undefined : filters.revoked,
+      }),
     ])
     datasources.value = datasourceItems
     plugins.value = pluginItems
-    items.value = tokenItems
+    items.value = pageResult.items || []
+    total.value = pageResult.total || 0
   } catch (error) {
     ElMessage.error(errorMessage(error))
   } finally {
     loading.value = false
   }
+}
+
+function resetFilter() {
+  Object.assign(filters, { name: '', dataSourceId: '', enabled: '', revoked: '' })
+  load(1)
 }
 
 async function loadTables(dataSourceId, extraTables = []) {
@@ -340,7 +405,7 @@ async function save() {
       rawDialogVisible.value = true
     }
     dialogVisible.value = false
-    await load()
+    await load(page.value)
   } catch (error) {
     ElMessage.error(errorMessage(error))
   } finally {
@@ -358,7 +423,7 @@ async function rotate(row) {
     const rotated = await api.rotateToken(row.id)
     rawToken.value = rotated.token
     rawDialogVisible.value = true
-    await load()
+    await load(page.value)
   } catch (error) {
     if (error !== 'cancel' && error !== 'close') {
       ElMessage.error(errorMessage(error))
@@ -373,7 +438,7 @@ async function revoke(row) {
     })
     await api.revokeToken(row.id)
     ElMessage.success('Token 已撤销')
-    await load()
+    await load(page.value)
   } catch (error) {
     if (error !== 'cancel' && error !== 'close') {
       ElMessage.error(errorMessage(error))
@@ -390,10 +455,19 @@ async function copyToken() {
   }
 }
 
-onMounted(load)
+onMounted(() => load(1))
 </script>
 
 <style scoped>
+.filter-card {
+  margin-bottom: 16px;
+}
+
+.pager {
+  margin-top: 12px;
+  justify-content: flex-end;
+}
+
 .tag {
   margin: 2px 4px 2px 0;
 }

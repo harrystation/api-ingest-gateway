@@ -1,5 +1,6 @@
 package com.harrystation.ingest.token;
 
+import com.harrystation.ingest.common.PageResponse;
 import java.util.List;
 import java.util.Map;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -9,6 +10,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
@@ -24,6 +26,20 @@ public class ApiTokenController {
     @GetMapping
     public List<ApiTokenResponse> list() {
         return service.list();
+    }
+
+    @GetMapping("/page")
+    public PageResponse<ApiTokenResponse> page(
+        @RequestParam(defaultValue = "1") int page,
+        @RequestParam(defaultValue = "20") int pageSize,
+        @RequestParam(required = false) String sort,
+        @RequestParam(required = false) String direction,
+        @RequestParam(required = false) String name,
+        @RequestParam(required = false) Long dataSourceId,
+        @RequestParam(required = false) Boolean enabled,
+        @RequestParam(required = false) Boolean revoked
+    ) {
+        return service.page(page, pageSize, sort, direction, name, dataSourceId, enabled, revoked);
     }
 
     @GetMapping("/{id}")

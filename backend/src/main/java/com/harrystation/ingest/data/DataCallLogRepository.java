@@ -1,5 +1,6 @@
 package com.harrystation.ingest.data;
 
+import com.harrystation.ingest.common.PageParams;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -7,7 +8,9 @@ import java.sql.Timestamp;
 import java.sql.Types;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;
@@ -50,6 +53,16 @@ public class DataCallLogRepository {
         rs.getString("error_code"),
         rs.getString("safe_error_message"),
         toInstant(rs.getTimestamp("created_at")));
+
+    private static final Map<String, String> SORT_COLUMNS = new LinkedHashMap<>();
+
+    static {
+        SORT_COLUMNS.put("id", "id");
+        SORT_COLUMNS.put("createdAt", "created_at");
+        SORT_COLUMNS.put("durationMs", "duration_ms");
+        SORT_COLUMNS.put("queueWaitMs", "queue_wait_ms");
+        SORT_COLUMNS.put("executionMs", "execution_ms");
+    }
 
     private final JdbcTemplate jdbcTemplate;
 
@@ -103,6 +116,77 @@ public class DataCallLogRepository {
         sql.append(" ORDER BY id DESC LIMIT ?");
         args.add(safeLimit);
         return jdbcTemplate.query(sql.toString(), ROW_MAPPER, args.toArray());
+    }
+
+    public com.harrystation.ingest.common.PageResponse<DataCallLogView> page(
+        int page,
+        int pageSize,
+        String sort,
+        String direction,
+        Instant from,
+        Instant to,
+        Long dataSourceId,
+        String operation,
+        String status,
+        String requestId,
+        String traceId,
+        Long tokenId
+    ) {
+        PageParams params = PageParams.of(
+            page,
+            pageSize,
+            sort,
+            direction,
+            SORT_COLUMNS.keySet(),
+            "createdAt",
+            "desc");
+        StringBuilder where = new StringBuilder(" WHERE 1=1");
+        List<Object> args = new ArrayList<>();
+        appendTimeRange(where, args, "created_at", from, to);
+        appendEquals(where, args, "data_source_id", dataSourceId);
+        appendEquals(where, args, "operation", operation == null ? null : operation.trim().toUpperCase());
+        appendEquals(where, args, "status", status == null ? null : status.trim().toUpperCase());
+        appendEquals(where, args, "request_id", requestId);
+        appendEquals(where, args, "trace_id", traceId);
+        appendEquals(where, args, "token_id", tokenId);
+
+        Long total = jdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM data_call_log" + where,
+            Long.class,
+            args.toArray());
+        String order = params.orderBy(SORT_COLUMNS.get(params.sort()));
+        if (!"id".equals(params.sort())) {
+            order += ", id " + ("asc".equals(params.direction()) ? "ASC" : "DESC");
+        }
+        List<Object> pageArgs = new ArrayList<>(args);
+        pageArgs.add(params.pageSize());
+        pageArgs.add(params.offset());
+        List<DataCallLogView> items = jdbcTemplate.query(
+            SELECT_COLUMNS + where + " ORDER BY " + order + " LIMIT ? OFFSET ?",
+            ROW_MAPPER,
+            pageArgs.toArray());
+        return com.harrystation.ingest.common.PageResponse.of(
+            items,
+            total == null ? 0 : total,
+            params.page(),
+            params.pageSize());
+    }
+
+    private static void appendTimeRange(
+        StringBuilder sql,
+        List<Object> args,
+        String column,
+        Instant from,
+        Instant to
+    ) {
+        if (from != null) {
+            sql.append(" AND ").append(column).append(" >= ?");
+            args.add(Timestamp.from(from));
+        }
+        if (to != null) {
+            sql.append(" AND ").append(column).append(" < ?");
+            args.add(Timestamp.from(to));
+        }
     }
 
     private static void appendEquals(

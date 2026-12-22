@@ -1,5 +1,6 @@
 package com.harrystation.ingest.auth;
 
+import com.harrystation.ingest.audit.AdminAuditService;
 import com.harrystation.ingest.common.ApiException;
 import com.harrystation.ingest.common.TokenUtil;
 import com.harrystation.ingest.config.ConfigKeys;
@@ -83,6 +84,7 @@ public class AuthService {
     private final LoginFailureService loginFailureService;
     private final TransactionTemplate transactionTemplate;
     private final Clock clock;
+    private final AdminAuditService auditService;
 
     public AuthService(
         UserRepository userRepository,
@@ -92,7 +94,8 @@ public class AuthService {
         SystemConfigService configService,
         LoginFailureService loginFailureService,
         TransactionTemplate transactionTemplate,
-        Clock clock
+        Clock clock,
+        AdminAuditService auditService
     ) {
         this.userRepository = userRepository;
         this.refreshTokenRepository = refreshTokenRepository;
@@ -102,6 +105,7 @@ public class AuthService {
         this.loginFailureService = loginFailureService;
         this.transactionTemplate = transactionTemplate;
         this.clock = clock;
+        this.auditService = auditService;
     }
 
     public LoginResult login(String rawUsername, String rawPassword, String clientIp) {
@@ -292,6 +296,11 @@ public class AuthService {
             validatePassword(newPassword);
             userRepository.updatePassword(user.id(), passwordEncoder.encode(newPassword), true);
             refreshTokenRepository.revokeAllForUser(user.id());
+            auditService.recordSuccess(
+                "PASSWORD_RESET",
+                "user",
+                Long.toString(user.id()),
+                "密码已修改");
         });
     }
 

@@ -28,7 +28,7 @@
                 <div class="setting-key">{{ row.key }}</div>
               </template>
             </el-table-column>
-            <el-table-column label="值" min-width="230">
+            <el-table-column label="持久化值" min-width="210">
               <template #default="{ row }">
                 <el-switch
                   v-if="row.valueType === 'BOOL'"
@@ -38,11 +38,14 @@
                 <el-input v-else v-model="values[row.key]" />
               </template>
             </el-table-column>
-            <el-table-column label="生效语义" width="120">
+            <el-table-column prop="effectiveValue" label="当前生效" width="110" />
+            <el-table-column prop="defaultValue" label="默认值" width="110" />
+            <el-table-column label="生效语义" width="150">
               <template #default="{ row }">
                 <el-tag :type="row.restartRequired ? 'warning' : 'success'">
                   {{ row.restartRequired ? '重启生效' : '动态/新请求' }}
                 </el-tag>
+                <el-tag v-if="row.pendingRestart" type="danger" class="pending-tag">待重启</el-tag>
               </template>
             </el-table-column>
             <el-table-column prop="version" label="版本" width="70" />
@@ -67,6 +70,7 @@ import { api, errorMessage } from '../api'
 const items = ref([])
 const values = ref({})
 const originals = ref({})
+const settingsVersion = ref(0)
 const activeGroup = ref('')
 const loading = ref(false)
 const saving = ref(false)
@@ -103,7 +107,9 @@ function setBool(row, value) {
 async function load() {
   loading.value = true
   try {
-    items.value = await api.listSettings()
+    const snapshot = await api.listSettings()
+    settingsVersion.value = snapshot.version
+    items.value = snapshot.items || []
     const next = {}
     for (const row of items.value) {
       next[row.key] = row.value
@@ -126,8 +132,9 @@ async function save() {
   }
   saving.value = true
   try {
-    const updated = await api.updateSettings(changedChanges.value)
-    ElMessage.success(`已保存 ${updated.length} 项配置`)
+    const changeCount = changedChanges.value.length
+    await api.updateSettings(settingsVersion.value, changedChanges.value)
+    ElMessage.success(`已保存 ${changeCount} 项配置`)
     await load()
   } catch (error) {
     ElMessage.error(errorMessage(error))
@@ -155,5 +162,9 @@ onMounted(load)
   color: #909399;
   font-size: 12px;
   margin-top: 2px;
+}
+
+.pending-tag {
+  margin-left: 6px;
 }
 </style>

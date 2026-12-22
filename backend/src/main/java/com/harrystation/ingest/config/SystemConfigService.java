@@ -84,7 +84,25 @@ public class SystemConfigService {
      */
     public List<SystemConfigRow> updateValuesVersioned(
         List<ConfigChange> changes,
-        String updatedBy
+        String updatedBy,
+        long expectedSettingsVersion
+    ) {
+        return updateValuesVersioned(changes, updatedBy, expectedSettingsVersion, () -> {
+        });
+    }
+
+    /**
+     * Versioned, atomic multi-key update used by the administration settings
+     * center. The global settings version row is locked first, so two admins
+     * updating different keys cannot both commit a combination that violates
+     * the final cross constraints. The optional callback runs inside the same
+     * transaction (used for the success audit record).
+     */
+    public List<SystemConfigRow> updateValuesVersioned(
+        List<ConfigChange> changes,
+        String updatedBy,
+        long expectedSettingsVersion,
+        Runnable inTransaction
     ) {
         if (changes == null || changes.isEmpty()) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "设置项不能为空");
@@ -113,6 +131,13 @@ public class SystemConfigService {
             expectedVersions.put(row.key(), change.version());
         }
         transactionTemplate.executeWithoutResult(status -> {
+            long lockedVersion = repository.lockSettingsVersion();
+            if (lockedVersion != expectedSettingsVersion) {
+                throw new ApiException(
+                    HttpStatus.CONFLICT,
+                    "VERSION_CONFLICT",
+                    "设置已被其他操作修改，请刷新后重试");
+            }
             for (Map.Entry<String, String> entry : normalized.entrySet()) {
                 int updated = repository.updateValueIfVersion(
                     entry.getKey(),
@@ -122,6 +147,15 @@ public class SystemConfigService {
                 if (updated == 0) {
                     throw versionConflict(entry.getKey());
                 }
+            }
+            if (repository.incrementSettingsVersion(lockedVersion) == 0) {
+                throw new ApiException(
+                    HttpStatus.CONFLICT,
+                    "VERSION_CONFLICT",
+                    "设置已被其他操作修改，请刷新后重试");
+            }
+            if (inTransaction != null) {
+                inTransaction.run();
             }
         });
         for (String key : normalized.keySet()) {
@@ -135,6 +169,10 @@ public class SystemConfigService {
             }
         }
         return result;
+    }
+
+    public long settingsVersion() {
+        return repository.settingsVersion();
     }
 
     private static ApiException versionConflict(String key) {

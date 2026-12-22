@@ -209,20 +209,24 @@ class LastAdminConcurrencyTests {
         AdminMembershipGuard guard = Mockito.spy(new AdminMembershipGuard(jdbcTemplate));
         AuthService authService = Mockito.mock(AuthService.class);
         PasswordEncoder passwordEncoder = Mockito.mock(PasswordEncoder.class);
+        com.harrystation.ingest.audit.AdminAuditService auditService =
+            Mockito.mock(com.harrystation.ingest.audit.AdminAuditService.class);
         UserService serviceA = new UserService(
             repository,
             passwordEncoder,
             authService,
             refreshTokenRepository,
             new TransactionTemplate(transactionManager),
-            guard);
+            guard,
+            auditService);
         UserService serviceB = new UserService(
             repository,
             passwordEncoder,
             authService,
             refreshTokenRepository,
             new TransactionTemplate(transactionManager),
-            guard);
+            guard,
+            auditService);
         long adminA = repository.insert("last-admin-a-" + UUID.randomUUID(), "hash", "ADMIN", true, false);
         long adminB = repository.insert("last-admin-b-" + UUID.randomUUID(), "hash", "ADMIN", true, false);
         return new Fixture(jdbcTemplate, repository, guard, serviceA, serviceB, adminA, adminB);

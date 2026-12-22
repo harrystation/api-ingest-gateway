@@ -1,6 +1,8 @@
 package com.harrystation.ingest.datasource;
 
+import com.harrystation.ingest.audit.AdminAuditService;
 import com.harrystation.ingest.common.ApiException;
+import com.harrystation.ingest.common.PageResponse;
 import com.harrystation.ingest.common.CryptoService;
 import com.harrystation.ingest.config.ConfigKeys;
 import com.harrystation.ingest.config.SystemConfigService;
@@ -29,6 +31,7 @@ public class DataSourceService {
     private final SystemConfigService configService;
     private final MetadataService metadataService;
     private final DataExecutionPool executionPool;
+    private final AdminAuditService auditService;
 
     public DataSourceService(
         DataSourceRepository repository,
@@ -37,7 +40,8 @@ public class DataSourceService {
         JdbcDriverRepository driverRepository,
         SystemConfigService configService,
         MetadataService metadataService,
-        DataExecutionPool executionPool
+        DataExecutionPool executionPool,
+        AdminAuditService auditService
     ) {
         this.repository = repository;
         this.registry = registry;
@@ -46,6 +50,7 @@ public class DataSourceService {
         this.configService = configService;
         this.metadataService = metadataService;
         this.executionPool = executionPool;
+        this.auditService = auditService;
     }
 
     public List<DataSourceResponse> list() {
@@ -58,6 +63,32 @@ public class DataSourceService {
                 record,
                 record.driverId() == null ? null : driverNames.get(record.driverId())))
             .toList();
+    }
+
+    public PageResponse<DataSourceResponse> page(
+        int page,
+        int pageSize,
+        String sort,
+        String direction,
+        String name,
+        Long driverId,
+        Boolean enabled
+    ) {
+        PageResponse<DataSourceRecord> result = repository.page(
+            page, pageSize, sort, direction, name, driverId, enabled);
+        Map<Long, String> driverNames = new HashMap<>();
+        for (JdbcDriverRecord driver : driverRepository.findAll()) {
+            driverNames.put(driver.id(), driver.name());
+        }
+        return PageResponse.of(
+            result.items().stream()
+                .map(record -> DataSourceResponse.from(
+                    record,
+                    record.driverId() == null ? null : driverNames.get(record.driverId())))
+                .toList(),
+            result.total(),
+            result.page(),
+            result.pageSize());
     }
 
     public DataSourceResponse get(long id) {
@@ -82,7 +113,14 @@ public class DataSourceService {
         } catch (DataIntegrityViolationException ex) {
             throw new ApiException(HttpStatus.CONFLICT, "ALREADY_EXISTS", "数据源名称已存在");
         }
-        return get(id);
+        DataSourceResponse response = get(id);
+        auditService.noteSuccess(
+            "DATASOURCE_CREATE",
+            "data_source",
+            Long.toString(id),
+            "name=" + record.name() + ", driverId=" + record.driverId()
+                + ", enabled=" + record.enabled());
+        return response;
     }
 
     public DataSourceResponse update(long id, DataSourceRequest request) {
@@ -128,7 +166,14 @@ public class DataSourceService {
             registry.retireDisabled(id, existing.version() + 1);
         }
         executionPool.onDataSourceChanged(record);
-        return get(id);
+        DataSourceResponse response = get(id);
+        auditService.noteSuccess(
+            "DATASOURCE_UPDATE",
+            "data_source",
+            Long.toString(id),
+            "name=" + record.name() + ", driverId=" + record.driverId()
+                + ", enabled=" + record.enabled() + ", version=" + response.version());
+        return response;
     }
 
     public void delete(long id) {
@@ -157,6 +202,11 @@ public class DataSourceService {
                 }
                 registry.retire(id);
                 executionPool.onDataSourceDeleted(id);
+                auditService.noteSuccess(
+                    "DATASOURCE_DELETE",
+                    "data_source",
+                    Long.toString(id),
+                    "name=" + existing.name());
                 return null;
             });
             return null;

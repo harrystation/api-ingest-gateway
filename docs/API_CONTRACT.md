@@ -312,32 +312,36 @@ DELETE 的 `operation` 为 `DELETE`。写操作为 0 行受影响时仍为成功
 - 配置键集合见 `com.harrystation.ingest.config.ConfigKeys`。
 - 硬上限/交叉校验：队列容量 0-1000、排队超时 1-120、执行预算 1-120、队列/接收内存 1-1024 MiB、接收并发 1-100、全局并发 1-100、单请求体最大 5 MiB、Retry-After 1-60、停机排空 1-300；`排队超时 + 执行预算 + 5 秒响应余量 <= HTTP 异步超时`；接收/排队内存不得小于单请求体上限；数据源 `maxConcurrency <= poolMax`。动态/重启生效规则见第 8 节。
 
-## 11. 运行管理（Step 7）
+## 11. 运行管理（Step 7 详细契约）
+
+本节与 `docs/openapi.yaml` 同步，是管理页面联调前冻结的增补契约。旧数组接口继续保留用于兼容，新页面使用 SQL 分页接口。
 
 ### 11.1 设置中心
 
-- `GET /api/admin/settings` 列出安全的 `system_config` 行（key、value、type、group、description、restartRequired、version、updatedBy、updatedAt）。含 `password`、`secret`、`credential`、`private-key`、`token`、`api-key` 等敏感词的键不会展示，也不允许通过此接口修改；敏感配置继续只由环境变量/密钥管理提供。
-- `PUT /api/admin/settings` 接收 `{changes:[{key,value,version}]}`。所有项的版本、类型、范围、交叉约束先整体校验，再在一个事务中分组更新；任何一项版本不符或校验失败都不写入。版本冲突返回 409 `VERSION_CONFLICT`；数据面进入停机排空后返回 503 `SERVICE_DRAINING`。
-- 数据面键复用 Step 6 的硬上限和交叉校验；其余键的范围：认证 TTL/锁定、INSERT/select 限制、数据源默认并发/连接池、上传大小、元数据 TTL、日志保留、清理批大小。`data.select.default-limit <= data.select.max-limit`、`datasource.pool-min <= datasource.pool-max`、`datasource.default-concurrency <= datasource.pool-max`。
-- 重启生效项与依赖它的动态项同时提交时，会同时校验**重启前**（旧重启项值 + 新动态值）和**重启后**（全部新值）的交叉约束；任一不满足返回 400 且不持久化。这样可以避免“保存成功、重启前却处于超时/内存交叉违规”的窗口。
-- `cleanup.schedule` 必须是 Spring cron（6 段）表达式；`storage.jdbc-dir` 必须是存储根下的相对路径。`restartRequired` 由数据库行返回；数据面并发/排队超时/执行预算/重试/接收并发/单请求体限制按 Step 6 语义生效，队列容量/队列或接收内存/HTTP 异步超时/清理调度需重启。设置中心只展示/修改安全配置，不保存业务凭据。
+- `GET /api/admin/settings` 返回 `{version, items}`。`items` 只包含注册白名单中的安全设置；每项包含 key、value、defaultValue、effectiveValue、valueType、groupName、description、restartRequired、dynamic、pendingRestart、version、updatedBy、updatedAt。`metadata.cache-ttl-seconds` 不在设置中心展示（元数据缓存尚未接入）；密码、JWT secret、加密 key 等敏感键继续只由环境变量/部署密钥提供，含 `password`、`secret`、`credential`、`private-key`、`token`、`api-key` 等词的键不会展示或修改。
+- `PUT /api/admin/settings` 接收 `{version, changes:[{key,value,version}]}`。`version` 是全局设置 generation；`changes[].version` 是行版本。两者都必须匹配当前值，否则返回 409 `VERSION_CONFLICT`。全局 generation 在 `admin_settings_state` 行锁内校验并递增，避免两个并发保存分别通过校验、却共同提交一个违反交叉约束的组合。
+- 保存先校验白名单、类型、范围、重启前/重启后交叉约束，再在一个元数据库事务中写入所有行和成功审计。任何一项失败都不持久化；数据面停机排空时返回 503 `SERVICE_DRAINING`。
+- 重启生效项保存后立即持久化，但当前进程继续使用旧值：响应和页面同时显示持久化值、当前生效值、默认值和 `pendingRestart`。重启前/重启后交叉约束同时校验旧重启值 + 新动态值和全部新值。`cleanup.schedule` 是重启生效的 Spring cron（6 段，UTC）。
+- 设置保存成功审计与配置写入在同一个元数据事务中；审计写入失败会回滚配置写入。该语义只针对设置键；设置中心不保存业务凭据。
 
-### 11.2 调用日志与运行状态
+### 11.2 分页、调用日志与运行状态
 
-- `GET /api/admin/data-call-logs` 查询 `data_call_log`，支持 `limit`（默认 100，最大 500）、`requestId`、`traceId`、`tokenId`、`dataSourceId`、`operation`、`status` 过滤，按 id 倒序返回安全字段（不返回请求/响应体、Token 明文或 SQL）。
-- `GET /api/admin/logs` 保留旧 `/api/insert` 的 `ingest_log` 查询；前端“调用日志”页分为机器 Token 数据 API 与旧接口两个页签。
-- `GET /api/admin/data-runtime` 返回内部 `DataRuntimeService.snapshot()`：配置快照、restartRequired、draining、Step 6 指标（全局/单源执行、接收/排队字节、拒绝/超时/取消）和目标连接池 active/idle/total/waiting/acquire timeout/lease/poolMax。快照不含凭据、Token 或 SQL。
-- 运行状态页和设置中心按上述只读/版本语义展示，不在浏览器拼 SQL。
+- 所有分页接口统一 `page`（默认 1）、`pageSize`（默认 20，最大 100）、`sort`、`direction`，在 SQL 中执行 `COUNT(*)` 和 `LIMIT/OFFSET`，不得先全量查询再内存分页。`sort` 只允许固定白名单，未知值返回 400；`pageSize` 超过 100 被钳制为 100。时间过滤 `from` 含、`to` 不含，使用 ISO-8601。
+- 新增 SQL 分页接口：`GET /api/admin/users/page`、`/jdbc-drivers/page`、`/datasources/page`、`/tokens/page`、`/api-keys/page`、`/logs/page`。原 `/api/admin/users`、`/jdbc-drivers`、`/datasources`、`/tokens`、`/api-keys`、`/logs` 数组接口保持兼容。
+- `GET /api/admin/data-call-logs`、`/api/admin/audit-logs`、`/api/admin/cleanup-runs` 改为分页 envelope（`items,total,page,pageSize`）。数据调用日志过滤：from/to、dataSourceId、operation、status、requestId、traceId、tokenId；排序白名单 id、createdAt、durationMs、queueWaitMs、executionMs。旧日志过滤：from/to、apiKeyId、dataSourceId、status、requestId；排序白名单 id、createdAt、durationMs。审计过滤：from/to、actor、action、result、objectType、objectId；排序白名单 id、createdAt。清理记录过滤：from/to、taskCode、status；排序白名单 id、startedAt。
+- 日志只返回安全字段，不返回请求/响应体、SQL、Token 明文、密码或堆栈。缺失字段在界面显示“未记录”，不虚构。数据调用状态包含 `SUCCESS`、`FAILED` 和 `UNCERTAIN`（目标结果不确定，区别于确定失败）。
+- `GET /api/admin/runtime` 是运行状态主路径；`GET /api/admin/data-runtime` 保留兼容别名。快照包含持久化/当前生效配置、pendingRestart、draining、实例内全局/单源执行、队列数量/字节、接收并发/字节、retained 预算、按原因拒绝/超时/取消计数和连接池 active/idle/total/waiting/acquire timeout/lease/poolMax。运行指标是当前实例本地值，前端明确提示不是集群总量。
+- 运行状态页每 5 秒轮询，离开页面即停止；前一次请求未完成时不会叠加新请求；失败时保留最后一次成功数据并显示错误和最后更新时间，不把旧数据表述为实时成功。
 
 ### 11.3 管理审计
 
-- `/api/admin/**` 的非 GET/HEAD/OPTIONS 请求在完成后由 `AdminAuditInterceptor` 写入 `admin_audit_log`：actor、method/path、objectType/objectId、HTTP 结果、脱敏摘要、来源 IP、traceId。请求体、查询串、Token 和密码不写入审计。
-- `GET /api/admin/audit-logs` 支持 `limit`（最大 500）、`actor`、`action`（包含匹配）、`result`、`objectType`、`objectId` 过滤。审计写入失败只记录服务端告警，不改变管理请求已经产生的结果。
-- 审计与调用日志写入都只保留安全摘要；完整异常链只进入受访问控制的服务端诊断日志。
+- 审计使用请求级上下文。目标操作（设置、用户创建/修改、管理员重置密码、Token 创建/修改/轮换/撤销）在业务事务内写成功审计；若审计写入失败，业务回滚，且独立失败审计仍记录本次请求失败。数据源/驱动/清理等涉及外部副作用或非单一业务事务的操作，成功审计在请求完成后通过 pending fallback 写入；失败审计总在独立事务中写入，不随业务回滚。
+- 动作使用语义名（如 `SETTINGS_UPDATE`、`USER_CREATE`、`PASSWORD_RESET`、`TOKEN_CREATE`），未单独建模的管理变更使用 method/path。审计包含操作者、动作、对象类型/ID、结果、安全摘要、来源 IP、traceId；请求体、查询串、密码、Token 明文、JWT、Cookie、凭据 URL、SQL 和异常文本不写入。密码只写“密码已修改”；Token 只写 ID/名称/前缀。
+- `GET /api/admin/audit-logs` 分页查询。失败的审计写入会记录受控服务端日志，并尽量用独立事务保留失败事件；不得让一次非法认证请求产生高成本管理审计。认证失败沿用已有登录失败计数/锁定与限速逻辑，不写入 `admin_audit_log`。
 
 ### 11.4 日志保留清理
 
-- `log.call.retention-days` 控制 `data_call_log` 和旧 `ingest_log`，`log.audit.retention-days` 控制 `admin_audit_log`；`cleanup.batch-size` 控制每批删除行数。清理按 id 分批删除，单批失败不会回滚已完成的合法删除，任务记录标记 `FAILED` 和安全错误类型，下一轮继续。
-- 启动时按 `cleanup.schedule`（默认 `0 30 2 * * *`，UTC）注册定时任务；该项重启生效。`GET /api/admin/cleanup-runs` 返回运行历史；`POST /api/admin/cleanup-runs` 立即执行同一清理流程，结果写入 `cleanup_run`，并发执行返回 409 `CLEANUP_RUNNING`。
-- 清理只删除超过保留期的日志行，不修改业务数据；清理运行历史本身不自动删除。管理页面提供清理记录和立即清理入口。
-- 安全边界：日志清理不承诺跨实例互斥；多实例可能各自执行定时清理，删除操作按主键幂等。该首版不引入分布式调度锁。
+- 清理固定为四个元数据任务：`data_call_log`、`ingest_log`、`admin_audit_log`、`cleanup_run` 历史。调用日志保留 `log.call.retention-days`（默认 30，新/旧日志共用），审计保留 `log.audit.retention-days`（默认 90），清理记录自身保留 365 天；`cleanup.batch-size` 控制每批删除行数。只允许这四个元数据表，业务目标库不在清理范围。
+- 每次开始固定 cutoff（run 开始时刻减保留期），不随执行时间漂移。每个任务有批次数和时间预算；预算耗尽时记录 `PARTIAL` 并停止追行。某批失败立即停止该任务，保留已完成删除计数，记录 `FAILED` 和安全错误类型；不得把部分完成标成 `SUCCESS`。定时/手动清理互斥，重叠触发返回 409 `CLEANUP_RUNNING`。
+- 启动时按 `cleanup.schedule` 注册定时任务（默认 UTC 02:30），该项重启生效。`GET /api/admin/cleanup-runs` 分页查询历史；`POST /api/admin/cleanup-runs` 立即执行同一流程并返回四个任务结果，成功后写 `CLEANUP_RUN` 审计。页面提供确认后的立即清理。
+- 首版互斥为单实例 `AtomicBoolean`，不提供跨实例分布式锁；多实例可能各自执行清理，按主键删除具备幂等性。清理记录历史本身也按 365 天清理。

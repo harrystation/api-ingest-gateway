@@ -120,12 +120,13 @@ Content-Type: application/json
 | `/api/admin/jdbc-drivers/**` | 驱动列表、上传、启停、删除 |
 | `/api/admin/datasources/**` | 数据源 CRUD、连接测试、表列元数据 |
 | `/api/admin/api-keys/**` | 旧 API Key 兼容接口 |
-| `/api/admin/logs` | 旧 INSERT 调用日志 |
-| `/api/admin/data-call-logs` | 机器 Token 数据调用日志查询 |
-| `/api/admin/settings` | 设置中心读取/版本化原子更新 |
-| `/api/admin/data-runtime` | 数据面配置、指标和连接池快照 |
-| `/api/admin/audit-logs` | 管理操作审计查询 |
-| `/api/admin/cleanup-runs` | 清理历史查询与立即清理 |
+| `/api/admin/logs` / `/api/admin/logs/page` | 旧 INSERT 调用日志（数组兼容 / SQL 分页） |
+| `/api/admin/data-call-logs` | 机器 Token 数据调用日志（SQL 分页与时间过滤） |
+| `/api/admin/settings` | 设置中心读取 `{version,items}` / 带全局版本和行版本的原子更新 |
+| `/api/admin/runtime`（兼容别名 `/api/admin/data-runtime`） | 数据面持久化/生效配置、指标和连接池快照 |
+| `/api/admin/audit-logs` | 管理操作审计（SQL 分页） |
+| `/api/admin/cleanup-runs` | 清理历史（SQL 分页）与立即清理 |
+| `/api/admin/users/page`、`/jdbc-drivers/page`、`/datasources/page`、`/tokens/page`、`/api-keys/page` | 新页面的 SQL 分页入口；旧数组接口保留兼容 |
 
 ## 技术栈
 
@@ -195,9 +196,10 @@ java -cp $h2 org.h2.tools.Shell ^
 
 - 第 5 步实现 JSON + 基础 CRUD；不支持分页、排序、聚合、JOIN、复杂 DSL 或字段级权限，这些属于后续计划或专门设计。
 - 第 6 步已实现统一接收/排队/执行调度、执行中取消、单源并发、接收/排队内存预算和优雅停机；元数据仍每次按真实 JDBC 元数据解析，缓存尚未接入。数据面限额只约束网关实际读取/保留的内容，不覆盖解析对象图或 JDBC 驱动内部预取。
-- 第 7 步已补设置中心、数据/旧接口调用日志、管理审计、清理任务与记录、用户页面和运行状态页面；数据面配置/状态现通过 ADMIN 接口提供。设置中心不保存密码/Token 等敏感配置，敏感值仍只从环境变量提供。
+- 第 7 步已补设置中心、数据/旧接口调用日志、管理审计、清理任务与记录、用户页面和运行状态页面；数据面配置/状态现通过 ADMIN 接口提供。设置中心不保存密码/Token 等敏感配置，敏感值仍只从环境变量提供。设置中心展示持久化值、默认值、当前生效值和待重启状态；管理页面使用 SQL 分页。
+- 运行状态页每 5 秒轮询当前实例，离开即停止；指标不是集群聚合。真实 Edge 浏览器验收脚本见 `scripts/verify-step7-browser.ps1`，截图见 `docs/step7-screenshots/`。
 - 登录失败计数在当前单实例内存中，进程重启后清零；多实例部署需要共享存储方案。
 - endpoint 模板 CRUD 尚未实现；机器 Token 当前直接配置数据源、插件、允许表和操作。
-- 元数据缓存尚未接入；`metadata.cache-ttl-seconds` 在设置中心展示，但当前不驱动缓存。日志清理为每实例定时执行，不提供跨实例分布式调度锁。
-- 管理审计记录管理端变更请求的 method/path、操作者、结果、来源 IP 和 traceId，不记录请求体、查询串、Token 或密码；完整异常只进入服务端诊断日志。
+- 元数据缓存尚未接入；`metadata.cache-ttl-seconds` 不在设置中心展示，当前也不驱动缓存。日志清理为每实例定时执行，不提供跨实例分布式调度锁；`cleanup_run` 历史按 365 天清理。
+- 管理审计记录管理端变更请求、操作者、结果、来源 IP 和 traceId，不记录请求体、查询串、Token 或密码；设置/用户/Token 的成功审计与业务同事务，数据源/驱动/清理在完成后 fallback 写入。认证失败沿用登录失败锁定/限速，不写入管理审计。完整异常只进入服务端诊断日志。
 - 生产元数据库计划切 MySQL；迁移脚本按 MySQL 兼容写法维护，真实 MySQL 验证见文档。

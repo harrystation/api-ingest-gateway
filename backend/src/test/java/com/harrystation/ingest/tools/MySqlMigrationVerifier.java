@@ -61,13 +61,20 @@ public class MySqlMigrationVerifier {
             .locations(MIGRATIONS)
             .load();
         MigrateResult first = flyway.migrate();
-        require(first.migrationsExecuted == 2, "empty schema should execute V1 and V2");
-        require("2".equals(flyway.info().current().getVersion().getVersion()), "empty schema should be at V2");
+        require(first.migrationsExecuted == 5, "empty schema should execute V1 through V5");
+        require("5".equals(flyway.info().current().getVersion().getVersion()), "empty schema should be at V5");
 
         try (Connection connection = DriverManager.getConnection(url, user, password)) {
             require(oneInt(connection, "SELECT COUNT(*) FROM jdbc_driver WHERE builtin = TRUE") == 3, "builtin drivers");
-            require(oneInt(connection, "SELECT COUNT(*) FROM system_config") == 30, "system config seed");
+            require(oneInt(connection, "SELECT COUNT(*) FROM system_config") == 31, "system config seed");
+            require(oneInt(connection,
+                "SELECT COUNT(*) FROM system_config WHERE config_key = 'cleanup.schedule'") == 1,
+                "cleanup schedule seed");
             require(oneInt(connection, "SELECT COUNT(*) FROM data_source") == 0, "empty data_source");
+            require(oneInt(connection,
+                "SELECT COUNT(*) FROM admin_settings_state WHERE id = 1 AND version = 0") == 1,
+                "settings state seed");
+            requireV5Indexes(connection);
         }
         MigrateResult second = flyway.migrate();
         require(second.migrationsExecuted == 0, "repeated empty migration should be a no-op");
@@ -120,8 +127,12 @@ public class MySqlMigrationVerifier {
                 .dataSource(url, user, password)
                 .locations(MIGRATIONS)
                 .load();
-            MigrateResult v2Result = latest.migrate();
-            require(v2Result.migrationsExecuted == 1, "upgrade schema should execute V2");
+            MigrateResult latestResult = latest.migrate();
+            require(latestResult.migrationsExecuted == 4, "upgrade schema should execute V2 through V5");
+            require(oneInt(connection,
+                "SELECT COUNT(*) FROM admin_settings_state WHERE id = 1 AND version = 0") == 1,
+                "upgrade settings state seed");
+            requireV5Indexes(connection);
 
             require(oldHash.equals(oneString(connection, "SELECT password_hash FROM sys_user WHERE id = " + userId)),
                 "legacy password hash must be preserved");
@@ -195,10 +206,27 @@ public class MySqlMigrationVerifier {
 
             MigrateResult repeat = latest.migrate();
             require(repeat.migrationsExecuted == 0, "repeated upgrade migration should be a no-op");
-            require("2".equals(latest.info().current().getVersion().getVersion()), "upgrade schema should be at V2");
-            System.out.println("upgrade_schema migrations=" + v1Result.migrationsExecuted + "+" + v2Result.migrationsExecuted
+            require("5".equals(latest.info().current().getVersion().getVersion()), "upgrade schema should be at V5");
+            System.out.println("upgrade_schema migrations=" + v1Result.migrationsExecuted + "+" + latestResult.migrationsExecuted
                 + " repeated_migrations=" + repeat.migrationsExecuted
                 + " password_preserved=true");
+        }
+    }
+
+    private static void requireV5Indexes(Connection connection) throws SQLException {
+        String[] indexes = {
+            "idx_call_log_status_created",
+            "idx_call_log_operation_created",
+            "idx_ingest_log_status_created",
+            "idx_audit_actor_created",
+            "idx_audit_result_created",
+            "idx_cleanup_run_started_at"
+        };
+        for (String index : indexes) {
+            require(oneInt(connection,
+                "SELECT COUNT(*) FROM information_schema.statistics "
+                    + "WHERE table_schema = DATABASE() AND index_name = '" + index + "'") > 0,
+                "missing index " + index);
         }
     }
 

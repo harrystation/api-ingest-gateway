@@ -39,6 +39,7 @@ paths:
     post:
       tags: [Auth]
       summary: Login with username and password
+      security: []
       requestBody:
         required: true
         content:
@@ -116,6 +117,7 @@ paths:
       tags: [Auth]
       summary: Self-registration (only when auth.registration.enabled=true)
       description: Body is limited to username and password. New users always receive role USER; role self-assignment is rejected.
+      security: []
       requestBody:
         required: true
         content:
@@ -140,6 +142,7 @@ paths:
     get:
       tags: [Auth]
       summary: Public authentication configuration
+      security: []
       responses:
         '200':
           description: Current registration switch.
@@ -790,7 +793,8 @@ paths:
   /api/admin/logs:
     get:
       tags: [Logs]
-      summary: List legacy ingest call logs
+      summary: List legacy ingest call logs (compatibility array)
+      description: Compatibility array endpoint for existing clients. Use GET /api/admin/logs/page for SQL pagination, time filters and requestId filters. Fields absent from old rows are returned as null, not fabricated.
       security:
         - adminBearer: []
       parameters:
@@ -838,19 +842,21 @@ paths:
   /api/admin/settings:
     get:
       tags: [Settings]
-      summary: List runtime settings
-      description: Returns safe system_config rows. Sensitive keys are excluded; secrets must come from environment variables.
+      summary: Get the settings snapshot
+      description: |-
+        Returns the registered settings whitelist as {version, items}. Each item exposes the persisted value,
+        catalog default, process-effective value, restart flag, dynamic flag, pendingRestart flag and row version.
+        Sensitive keys (password, secret, credential, token, API key and similar) are never returned; secrets come from
+        environment variables. The global version is required by PUT.
       security:
         - adminBearer: []
       responses:
         '200':
-          description: Safe settings rows
+          description: Settings snapshot
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/SystemSetting'
+                $ref: '#/components/schemas/SettingsSnapshot'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -859,12 +865,15 @@ paths:
       tags: [Settings]
       summary: Atomically update runtime settings
       description: |
-        Every change must carry the row's current version. All values, ranges, cross constraints and versions are checked
-        before a single transaction writes any row; a stale version returns 409 `VERSION_CONFLICT`. Data-plane keys reuse
-        the Step 6 hard limits. Restart-required rows persist immediately but take effect only after process restart.
-        When restart-required keys and dependent dynamic keys are submitted together, cross constraints must hold both
-        before restart (old restart-only values + new dynamic values) and after restart (all proposed values).
-        Settings updates are rejected while the data plane is draining.
+        The request carries the current global snapshot version and one or more changes with each row's current version.
+        All values, ranges, cross constraints and both versions are checked before one metadata transaction writes any
+        row; a stale global or row version returns 409 `VERSION_CONFLICT`. A concurrent save cannot commit a final
+        combination that violates a cross constraint. Data-plane keys reuse the Step 6 hard limits. Restart-required rows
+        persist immediately but take effect only after process restart, so the response can show
+        value != effectiveValue with pendingRestart=true. When restart-required keys and dependent dynamic keys are
+        submitted together, cross constraints must hold both before restart (old restart-only values + new dynamic values)
+        and after restart (all proposed values). Settings updates are rejected while the data plane is draining. A
+        successful settings audit row is written in the same metadata transaction; audit failure rolls the change back.
       security:
         - adminBearer: []
       requestBody:
@@ -875,13 +884,11 @@ paths:
               $ref: '#/components/schemas/SettingsUpdateRequest'
       responses:
         '200':
-          description: Updated rows
+          description: Saved settings snapshot
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/SystemSetting'
+                $ref: '#/components/schemas/SettingsSnapshot'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -896,17 +903,17 @@ paths:
   /api/admin/data-call-logs:
     get:
       tags: [Logs]
-      summary: List machine-token data call logs
-      description: Returns safe, paginated data_call_log rows without request or response bodies.
+      summary: Paged machine-token data call logs
+      description: SQL-paginated data_call_log rows without request or response bodies. Filters are from (inclusive), to (exclusive), dataSourceId, operation, status, requestId, traceId and tokenId. Accepted sort keys are id, createdAt, durationMs, queueWaitMs and executionMs. Default sort is createdAt desc. Safe fields only; missing fields are displayed as 未记录 by the UI, not invented.
       security:
         - adminBearer: []
       parameters:
-        - name: limit
-          in: query
-          schema:
-            type: integer
-            default: 100
-            maximum: 500
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/Sort'
+        - $ref: '#/components/parameters/Direction'
+        - $ref: '#/components/parameters/From'
+        - $ref: '#/components/parameters/To'
         - name: requestId
           in: query
           schema:
@@ -919,10 +926,12 @@ paths:
           in: query
           schema:
             type: integer
+            format: int64
         - name: dataSourceId
           in: query
           schema:
             type: integer
+            format: int64
         - name: operation
           in: query
           schema:
@@ -932,15 +941,23 @@ paths:
           in: query
           schema:
             type: string
+            enum: [SUCCESS, FAILED, UNCERTAIN]
       responses:
         '200':
-          description: Data call logs
+          description: Paged data call logs
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/DataCallLog'
+                allOf:
+                  - $ref: '#/components/schemas/PageResponse'
+                  - type: object
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/DataCallLog'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -949,8 +966,8 @@ paths:
   /api/admin/data-runtime:
     get:
       tags: [Runtime]
-      summary: Snapshot data-plane runtime state
-      description: Returns effective data-plane configuration metadata, restart-required flags, metrics and target connection-pool counters. It contains no credentials, tokens or SQL.
+      summary: Snapshot data-plane runtime state (compatibility alias)
+      description: Compatibility alias for /api/admin/runtime. Returns instance-local persisted/effective configuration, pending-restart flags, draining, metrics and target connection-pool counters. It contains no credentials, tokens or SQL.
       security:
         - adminBearer: []
       responses:
@@ -968,17 +985,17 @@ paths:
   /api/admin/audit-logs:
     get:
       tags: [Audit]
-      summary: List administrator audit logs
-      description: Mutating /api/admin requests are audited with actor, method/path, result, source IP and trace id. Request bodies and query strings are not stored.
+      summary: Paged administrator audit logs
+      description: SQL-paginated audit rows. Filters are from (inclusive), to (exclusive), actor, action, result, objectType and objectId. Accepted sort keys are id, createdAt. Default sort is createdAt desc. Summaries are deliberately safe; request bodies, passwords, raw tokens, SQL and exception text are never stored. Targeted operations use semantic actions (for example SETTINGS_UPDATE, USER_CREATE, TOKEN_CREATE); other mutating requests use a method/path action.
       security:
         - adminBearer: []
       parameters:
-        - name: limit
-          in: query
-          schema:
-            type: integer
-            default: 100
-            maximum: 500
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/Sort'
+        - $ref: '#/components/parameters/Direction'
+        - $ref: '#/components/parameters/From'
+        - $ref: '#/components/parameters/To'
         - name: actor
           in: query
           schema:
@@ -1003,13 +1020,20 @@ paths:
             type: string
       responses:
         '200':
-          description: Audit log entries
+          description: Paged audit log entries
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/AdminAuditLog'
+                allOf:
+                  - $ref: '#/components/schemas/PageResponse'
+                  - type: object
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/AdminAuditLog'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -1018,25 +1042,43 @@ paths:
   /api/admin/cleanup-runs:
     get:
       tags: [Cleanup]
-      summary: List retention cleanup runs
+      summary: Paged retention cleanup runs
+      description: SQL-paginated cleanup history. Filters are from (inclusive), to (exclusive), taskCode and status. Accepted sort keys are id, startedAt. Default sort is id desc.
       security:
         - adminBearer: []
       parameters:
-        - name: limit
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/Sort'
+        - $ref: '#/components/parameters/Direction'
+        - $ref: '#/components/parameters/From'
+        - $ref: '#/components/parameters/To'
+        - name: taskCode
           in: query
           schema:
-            type: integer
-            default: 100
-            maximum: 500
+            type: string
+            enum: [data_call_log, ingest_log, admin_audit_log, cleanup_run]
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [SUCCESS, PARTIAL, FAILED]
       responses:
         '200':
-          description: Cleanup run history
+          description: Paged cleanup run history
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/CleanupRun'
+                allOf:
+                  - $ref: '#/components/schemas/PageResponse'
+                  - type: object
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/CleanupRun'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -1045,14 +1087,19 @@ paths:
       tags: [Cleanup]
       summary: Run retention cleanup now
       description: |
-        Runs the same batched cleanup used by the scheduled task. Call and audit logs use log.call.retention-days;
-        admin audit logs use log.audit.retention-days; batch size uses cleanup.batch-size. A concurrent run returns 409
-        `CLEANUP_RUNNING`. Cleanup can delete only expiration-eligible rows and never changes business data.
+        Runs the same four tasks used by the scheduled task: data_call_log, ingest_log, admin_audit_log and cleanup_run
+        history. Call logs use log.call.retention-days (default 30); ingest logs use the same call-log retention; admin
+        audit logs use log.audit.retention-days (default 90); cleanup_run history uses 365 days. Batch size uses
+        cleanup.batch-size. The cutoff is fixed when the run starts. Each task is bounded by batches and a time budget;
+        hitting the bound records PARTIAL without chasing more rows. A batch failure stops that task and records FAILED
+        with the rows already deleted. A concurrent manual/scheduled run returns 409 `CLEANUP_RUNNING`. Cleanup can delete
+        only the four metadata log tables and never changes target business data. The response is the four task results;
+        this endpoint writes one CLEANUP_RUN audit entry after completion.
       security:
         - adminBearer: []
       responses:
         '200':
-          description: Cleanup results
+          description: Cleanup results (four tasks)
           content:
             application/json:
               schema:
@@ -1297,6 +1344,312 @@ paths:
         '504':
           $ref: '#/components/responses/GatewayTimeout'
 
+  /api/admin/users/page:
+    get:
+      tags: [Users]
+      summary: Paged admin users
+      description: SQL-paginated users. Filters are username (substring), role and enabled. Accepted sort keys are id, username, role, enabled. Default sort is id asc.
+      security:
+        - adminBearer: []
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/Sort'
+        - $ref: '#/components/parameters/Direction'
+        - name: username
+          in: query
+          schema:
+            type: string
+        - name: role
+          in: query
+          schema:
+            type: string
+            enum: [ADMIN, USER]
+        - name: enabled
+          in: query
+          schema:
+            type: boolean
+      responses:
+        '200':
+          description: Paged users
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/PageResponse'
+                  - type: object
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/UserResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/admin/jdbc-drivers/page:
+    get:
+      tags: [Drivers]
+      summary: Paged JDBC drivers
+      description: SQL-paginated drivers. Filters are code, name and enabled. Accepted sort keys are id, code, name, enabled. Default sort is id asc.
+      security:
+        - adminBearer: []
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/Sort'
+        - $ref: '#/components/parameters/Direction'
+        - name: code
+          in: query
+          schema:
+            type: string
+        - name: name
+          in: query
+          schema:
+            type: string
+        - name: enabled
+          in: query
+          schema:
+            type: boolean
+      responses:
+        '200':
+          description: Paged drivers
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/PageResponse'
+                  - type: object
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/DriverResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/admin/datasources/page:
+    get:
+      tags: [DataSources]
+      summary: Paged data sources
+      description: SQL-paginated data sources. Filters are name, driverId and enabled. Accepted sort keys are id, name, enabled. Default sort is id asc.
+      security:
+        - adminBearer: []
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/Sort'
+        - $ref: '#/components/parameters/Direction'
+        - name: name
+          in: query
+          schema:
+            type: string
+        - name: driverId
+          in: query
+          schema:
+            type: integer
+            format: int64
+        - name: enabled
+          in: query
+          schema:
+            type: boolean
+      responses:
+        '200':
+          description: Paged data sources
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/PageResponse'
+                  - type: object
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/DataSourceResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/admin/tokens/page:
+    get:
+      tags: [Tokens]
+      summary: Paged machine tokens
+      description: SQL-paginated tokens. Filters are name, dataSourceId, enabled and revoked. Accepted sort keys are id, name, createdAt, updatedAt. Default sort is id desc. Raw token secrets are never returned by this query.
+      security:
+        - adminBearer: []
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/Sort'
+        - $ref: '#/components/parameters/Direction'
+        - name: name
+          in: query
+          schema:
+            type: string
+        - name: dataSourceId
+          in: query
+          schema:
+            type: integer
+            format: int64
+        - name: enabled
+          in: query
+          schema:
+            type: boolean
+        - name: revoked
+          in: query
+          schema:
+            type: boolean
+      responses:
+        '200':
+          description: Paged tokens
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/PageResponse'
+                  - type: object
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/ApiTokenResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/admin/api-keys/page:
+    get:
+      tags: [Legacy]
+      summary: Paged legacy API keys
+      description: SQL-paginated legacy API keys. Filters are name, dataSourceId and enabled. Accepted sort keys are id, name, enabled. Default sort is id desc. Raw API keys are never returned by this query.
+      security:
+        - adminBearer: []
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/Sort'
+        - $ref: '#/components/parameters/Direction'
+        - name: name
+          in: query
+          schema:
+            type: string
+        - name: dataSourceId
+          in: query
+          schema:
+            type: integer
+            format: int64
+        - name: enabled
+          in: query
+          schema:
+            type: boolean
+      responses:
+        '200':
+          description: Paged legacy API keys
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/PageResponse'
+                  - type: object
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/LegacyApiKeyResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/admin/logs/page:
+    get:
+      tags: [Logs]
+      summary: Paged legacy /api/insert call logs
+      description: SQL-paginated ingest_log rows. Filters are from (inclusive), to (exclusive), apiKeyId, dataSourceId, status and requestId. Accepted sort keys are id, createdAt, durationMs. Default sort is createdAt desc. Error text is a safe message, not a stack trace or SQL.
+      security:
+        - adminBearer: []
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/Sort'
+        - $ref: '#/components/parameters/Direction'
+        - $ref: '#/components/parameters/From'
+        - $ref: '#/components/parameters/To'
+        - name: apiKeyId
+          in: query
+          schema:
+            type: integer
+            format: int64
+        - name: dataSourceId
+          in: query
+          schema:
+            type: integer
+            format: int64
+        - name: status
+          in: query
+          schema:
+            type: string
+        - name: requestId
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Paged legacy logs
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/PageResponse'
+                  - type: object
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          type: object
+                          additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/admin/runtime:
+    get:
+      tags: [Runtime]
+      summary: Snapshot data-plane runtime state (primary path)
+      description: Primary path for the instance-local runtime snapshot. /api/admin/data-runtime remains a compatibility alias. Contains persisted/effective settings, pending restart flags, draining, instance-local metrics and per-source pool counters; no credentials, tokens or SQL.
+      security:
+        - adminBearer: []
+      responses:
+        '200':
+          description: Runtime snapshot
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DataRuntimeSnapshot'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
 components:
   securitySchemes:
     adminBearer:
@@ -1362,6 +1715,50 @@ components:
       schema:
         type: integer
         format: int64
+    Page:
+      name: page
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        default: 1
+      description: 1-based page number. Values below 1 are clamped to 1.
+    PageSize:
+      name: pageSize
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+      description: Rows per page. Values above 100 are clamped to 100.
+    Sort:
+      name: sort
+      in: query
+      schema:
+        type: string
+      description: Whitelisted sort key. Unknown keys return 400; the endpoint description lists accepted keys.
+    Direction:
+      name: direction
+      in: query
+      schema:
+        type: string
+        enum: [asc, desc]
+      description: Sort direction. Defaults to the endpoint-specific default.
+    From:
+      name: from
+      in: query
+      schema:
+        type: string
+        format: date-time
+      description: Inclusive ISO-8601 lower bound; null means no lower bound.
+    To:
+      name: to
+      in: query
+      schema:
+        type: string
+        format: date-time
+      description: Exclusive ISO-8601 upper bound; null means no upper bound.
 
   responses:
     BadRequest:
@@ -1447,6 +1844,20 @@ components:
             $ref: '#/components/schemas/ErrorResponse'
 
   schemas:
+    PageResponse:
+      type: object
+      required: [items, total, page, pageSize]
+      properties:
+        items:
+          type: array
+          items: {}
+        total:
+          type: integer
+          format: int64
+        page:
+          type: integer
+        pageSize:
+          type: integer
     ErrorResponse:
       type: object
       properties:
@@ -1473,12 +1884,19 @@ components:
 
     SystemSetting:
       type: object
-      required: [key, value, valueType, groupName, description, restartRequired, version]
+      required: [key, value, defaultValue, effectiveValue, valueType, groupName, description, restartRequired, dynamic, pendingRestart, version]
       properties:
         key:
           type: string
         value:
           type: string
+          description: Persisted value.
+        defaultValue:
+          type: string
+          description: Registered catalog default, not the currently persisted value.
+        effectiveValue:
+          type: string
+          description: Value currently used by this process. Differs from value only for restart-required keys.
         valueType:
           type: string
           enum: [INT, BOOL, STRING]
@@ -1488,6 +1906,12 @@ components:
           type: string
         restartRequired:
           type: boolean
+        dynamic:
+          type: boolean
+          description: True when a successful save is applied to the running process without restart.
+        pendingRestart:
+          type: boolean
+          description: True when the persisted value differs from the process-effective value.
         version:
           type: integer
           format: int64
@@ -1499,10 +1923,27 @@ components:
           format: date-time
           nullable: true
 
+    SettingsSnapshot:
+      type: object
+      required: [version, items]
+      properties:
+        version:
+          type: integer
+          format: int64
+          description: Global settings generation used for optimistic concurrency on PUT.
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/SystemSetting'
+
     SettingsUpdateRequest:
       type: object
-      required: [changes]
+      required: [version, changes]
       properties:
+        version:
+          type: integer
+          format: int64
+          description: Current global settings snapshot version. A stale value returns 409 VERSION_CONFLICT.
         changes:
           type: array
           minItems: 1
@@ -1552,6 +1993,7 @@ components:
           nullable: true
         status:
           type: string
+          enum: [SUCCESS, FAILED, UNCERTAIN]
         inputRows:
           type: integer
           nullable: true
@@ -1656,6 +2098,7 @@ components:
           nullable: true
         status:
           type: string
+          enum: [SUCCESS, PARTIAL, FAILED]
         safeErrorMessage:
           type: string
           nullable: true
@@ -1665,7 +2108,19 @@ components:
       properties:
         configuration:
           type: object
-          additionalProperties: true
+          description: Persisted data-plane values read from system_config.
+          additionalProperties:
+            type: string
+        effectiveConfiguration:
+          type: object
+          description: Values currently used by this process; restart-required keys may differ from configuration.
+          additionalProperties:
+            type: string
+        pendingRestart:
+          type: object
+          description: Restart-required keys whose persisted value differs from the effective value.
+          additionalProperties:
+            type: boolean
         restartRequired:
           type: object
           additionalProperties:
@@ -1674,9 +2129,90 @@ components:
           type: boolean
         metrics:
           type: object
+          description: Instance-local counters. Never aggregate these across instances.
+          properties:
+            intakeActive:
+              type: integer
+            intakeMaxConcurrent:
+              type: integer
+            intakeBytes:
+              type: integer
+              format: int64
+            intakeMemoryLimitBytes:
+              type: integer
+              format: int64
+            globalActive:
+              type: integer
+            globalMaxConcurrency:
+              type: integer
+            queueSize:
+              type: integer
+            queueBytes:
+              type: integer
+              format: int64
+            queueCapacity:
+              type: integer
+            queueMemoryLimitBytes:
+              type: integer
+              format: int64
+            retainedBodyBytes:
+              type: integer
+              format: int64
+            sourceActive:
+              type: object
+              additionalProperties:
+                type: integer
+            sourceLimits:
+              type: object
+              additionalProperties:
+                type: integer
+            executedCount:
+              type: integer
+              format: int64
+            queueWaitNanosTotal:
+              type: integer
+              format: int64
+            executionNanosTotal:
+              type: integer
+              format: int64
+            intakeBusyRejections:
+              type: integer
+              format: int64
+            intakeMemoryRejections:
+              type: integer
+              format: int64
+            payloadTooLargeRejections:
+              type: integer
+              format: int64
+            queueFullRejections:
+              type: integer
+              format: int64
+            queueMemoryRejections:
+              type: integer
+              format: int64
+            queueTimeoutCount:
+              type: integer
+              format: int64
+            sourceQueueCancelCount:
+              type: integer
+              format: int64
+            shutdownQueueCancelCount:
+              type: integer
+              format: int64
+            executionTimeoutCount:
+              type: integer
+              format: int64
+            cancellationCount:
+              type: integer
+              format: int64
+            shutdownRemainingQueue:
+              type: integer
+            shutdownRemainingActive:
+              type: integer
           additionalProperties: true
         connectionPools:
           type: object
+          description: Per-data-source pool counters, keyed by data source id.
           additionalProperties: true
 
     MessageResponse:
@@ -1960,6 +2496,10 @@ components:
         updatedAt:
           type: string
           format: date-time
+        dataSourceCount:
+          type: integer
+          format: int64
+          description: Number of data sources currently referencing this driver.
 
     UpdateDriverRequest:
       type: object
@@ -2046,6 +2586,9 @@ components:
           nullable: true
         jdbcUrl:
           type: string
+        jdbcUrlMasked:
+          type: boolean
+          description: True when a legacy row contained credentials and the API returned a masked URL. Never write the masked value back as a real URL.
         username:
           type: string
           nullable: true

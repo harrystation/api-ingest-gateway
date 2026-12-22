@@ -9,9 +9,10 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.servlet.HandlerInterceptor;
 
 /**
- * Audits mutating admin requests after completion. The audit record contains
- * method, path, actor, result, source IP and trace id only; request bodies,
- * query strings, tokens and credentials are intentionally never stored.
+ * Creates the per-request audit context and, after completion, records a safe
+ * fallback entry for admin mutations whose success was not already recorded in
+ * the service transaction. Requests that fail always get a failure entry, so a
+ * rolled-back success audit cannot disappear.
  */
 @Component
 public class AdminAuditInterceptor implements HandlerInterceptor {
@@ -25,37 +26,76 @@ public class AdminAuditInterceptor implements HandlerInterceptor {
     }
 
     @Override
+    public boolean preHandle(
+        HttpServletRequest request,
+        HttpServletResponse response,
+        Object handler
+    ) {
+        AuthUser actor = request.getAttribute(AdminAuthInterceptor.CURRENT_USER_ATTRIBUTE) instanceof AuthUser user
+            ? user
+            : null;
+        Object trace = request.getAttribute(TraceIdFilter.TRACE_ID_ATTRIBUTE);
+        AdminAuditContext.set(new AdminAuditContext(
+            actor,
+            request.getRemoteAddr(),
+            trace == null ? null : trace.toString()));
+        return true;
+    }
+
+    @Override
     public void afterCompletion(
         HttpServletRequest request,
         HttpServletResponse response,
         Object handler,
         Exception ex
     ) {
-        String method = request.getMethod();
-        if ("GET".equalsIgnoreCase(method)
-            || "HEAD".equalsIgnoreCase(method)
-            || "OPTIONS".equalsIgnoreCase(method)) {
-            return;
+        try {
+            AdminAuditContext context = AdminAuditContext.current();
+            if (context == null) {
+                return;
+            }
+            String method = request.getMethod();
+            if ("GET".equalsIgnoreCase(method)
+                || "HEAD".equalsIgnoreCase(method)
+                || "OPTIONS".equalsIgnoreCase(method)) {
+                return;
+            }
+            String path = request.getRequestURI();
+            String[] object = object(path);
+            int status = response.getStatus();
+            AdminAuditEvent event;
+            String result;
+            if (status < 400) {
+                if (context.successAudited()) {
+                    return;
+                }
+                event = context.pendingSuccess() != null
+                    ? context.pendingSuccess()
+                    : new AdminAuditEvent(
+                        method + " " + path,
+                        object[0],
+                        object[1],
+                        method + " " + path + " -> HTTP " + status);
+                result = "SUCCESS";
+            } else {
+                AdminAuditEvent pending = context.pendingSuccess();
+                event = pending == null
+                    ? new AdminAuditEvent(
+                        method + " " + path,
+                        object[0],
+                        object[1],
+                        method + " " + path + " -> HTTP " + status)
+                    : new AdminAuditEvent(
+                        pending.action(),
+                        pending.objectType(),
+                        pending.objectId(),
+                        pending.summary() + " -> HTTP " + status);
+                result = "FAILED";
+            }
+            auditService.writeFallback(context, event, result);
+        } finally {
+            AdminAuditContext.clear();
         }
-        AuthUser actor = request.getAttribute(AdminAuthInterceptor.CURRENT_USER_ATTRIBUTE) instanceof AuthUser user
-            ? user
-            : null;
-        String path = request.getRequestURI();
-        String[] object = object(path);
-        int status = response.getStatus();
-        String result = status < 400 ? "SUCCESS" : "FAILED";
-        String action = method + " " + path;
-        String summary = method + " " + path + " -> HTTP " + status;
-        Object trace = request.getAttribute(TraceIdFilter.TRACE_ID_ATTRIBUTE);
-        auditService.record(
-            actor,
-            action,
-            object[0],
-            object[1],
-            result,
-            summary,
-            request.getRemoteAddr(),
-            trace == null ? null : trace.toString());
     }
 
     private static String[] object(String path) {

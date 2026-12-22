@@ -5,6 +5,34 @@
       <el-button type="primary" @click="openCreate">新增数据源</el-button>
     </div>
 
+    <el-card shadow="never" class="filter-card">
+      <el-form :inline="true" :model="filters">
+        <el-form-item label="名称">
+          <el-input v-model="filters.name" clearable placeholder="包含匹配" style="width: 160px" />
+        </el-form-item>
+        <el-form-item label="驱动">
+          <el-select v-model="filters.driverId" clearable placeholder="全部" style="width: 180px">
+            <el-option
+              v-for="driver in drivers"
+              :key="driver.id"
+              :label="`${driver.name}（${driver.code}）`"
+              :value="driver.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="状态">
+          <el-select v-model="filters.enabled" clearable placeholder="全部" style="width: 120px">
+            <el-option label="启用" :value="true" />
+            <el-option label="停用" :value="false" />
+          </el-select>
+        </el-form-item>
+        <el-form-item>
+          <el-button type="primary" @click="load(1)">查询</el-button>
+          <el-button @click="resetFilter">重置</el-button>
+        </el-form-item>
+      </el-form>
+    </el-card>
+
     <el-card shadow="never">
       <el-table :data="items" v-loading="loading" stripe border>
         <el-table-column prop="name" label="名称" min-width="140" />
@@ -18,19 +46,31 @@
             <el-tag :type="row.enabled ? 'success' : 'info'">{{ row.enabled ? '启用' : '停用' }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="150" fixed="right">
+        <el-table-column label="操作" width="210" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
+            <el-button link type="primary" @click="openMetadata(row)">表/列</el-button>
             <el-button link type="danger" @click="remove(row)">删除</el-button>
           </template>
         </el-table-column>
       </el-table>
+      <el-pagination
+        class="pager"
+        background
+        layout="total, sizes, prev, pager, next"
+        :total="total"
+        v-model:current-page="page"
+        v-model:page-size="pageSize"
+        :page-sizes="[20, 50, 100]"
+        @current-change="load"
+        @size-change="load(1)"
+      />
     </el-card>
 
     <el-dialog
       v-model="dialogVisible"
       :title="editingId ? '编辑数据源' : '新增数据源'"
-      width="720px"
+      width="760px"
       destroy-on-close
     >
       <el-form :model="form" label-width="130px">
@@ -52,25 +92,41 @@
             v-model="form.jdbcUrl"
             placeholder="例如 jdbc:mysql://host:3306/db?... 或 jdbc:h2:mem:test"
           />
-          <div class="field-hint">用户名和密码请填在下方字段；不要在 URL 中内嵌密码。</div>
+          <div v-if="urlMasked" class="field-hint">
+            历史 URL 含有凭据并已脱敏，不能把脱敏值当作新 URL 回写；请重新输入不含凭据的 JDBC URL，用户名和密码填写在下方字段。
+          </div>
+          <div v-else class="field-hint">用户名和密码请填在下方字段；不要在 URL 中内嵌密码。</div>
         </el-form-item>
         <el-form-item label="用户名">
           <el-input v-model="form.username" maxlength="128" />
         </el-form-item>
-        <el-form-item label="密码">
+        <el-form-item v-if="!editingId" label="密码">
+          <el-input v-model="form.password" type="password" show-password />
+        </el-form-item>
+        <el-form-item v-else label="密码处理">
+          <el-radio-group v-model="passwordMode">
+            <el-radio value="KEEP">保持原密码（KEEP）</el-radio>
+            <el-radio value="REPLACE">替换密码（REPLACE）</el-radio>
+          </el-radio-group>
+          <div class="field-hint">
+            {{ hasPassword ? '已保存密码；默认不修改。' : '当前未保存密码。' }}
+            KEEP 时“测试连接”只测试已保存配置；修改 URL/用户名后请选择 REPLACE 并输入密码后再测试。
+          </div>
           <el-input
+            v-if="passwordMode === 'REPLACE'"
             v-model="form.password"
             type="password"
             show-password
-            :placeholder="editingId && hasPassword ? '留空表示不修改' : ''"
+            placeholder="请输入新密码"
+            class="password-input"
           />
-          <div class="field-hint">编辑时密码留空，测试连接会使用已保存的配置。</div>
         </el-form-item>
         <el-form-item label="事务策略">
           <el-select v-model="form.writePolicy" style="width: 100%">
             <el-option label="要求事务" value="REQUIRE_TRANSACTION" />
             <el-option label="允许非事务（需确认风险）" value="ALLOW_NON_TRANSACTIONAL" />
           </el-select>
+          <div class="field-hint">非事务模式不具备原子提交保证，仅在管理员明确确认风险时使用。</div>
         </el-form-item>
         <el-form-item label="连接池">
           <div class="inline-fields">
@@ -98,6 +154,40 @@
         <el-button type="primary" :loading="saving" @click="save">保存</el-button>
       </template>
     </el-dialog>
+
+    <el-dialog v-model="metadataVisible" :title="`表 / 列浏览：${metadataSource?.name || ''}`" width="980px" destroy-on-close>
+      <el-row :gutter="16">
+        <el-col :span="11">
+          <h4>表</h4>
+          <el-table
+            :data="tables"
+            v-loading="metadataLoading"
+            height="420"
+            border
+            highlight-current-row
+            @current-change="selectTable"
+          >
+            <el-table-column label="表" min-width="260">
+              <template #default="{ row }">{{ tableLabel(row) }}</template>
+            </el-table-column>
+            <el-table-column prop="type" label="类型" width="100" />
+          </el-table>
+        </el-col>
+        <el-col :span="13">
+          <h4>{{ selectedTable ? tableLabel(selectedTable) : '请选择左侧的表' }}</h4>
+          <el-table :data="columns" v-loading="columnsLoading" height="420" border>
+            <el-table-column prop="columnName" label="列" min-width="160" />
+            <el-table-column prop="typeName" label="类型" min-width="130" />
+            <el-table-column label="可空" width="70">
+              <template #default="{ row }">{{ row.nullable ? '是' : '否' }}</template>
+            </el-table-column>
+            <el-table-column label="主键/自增" width="100">
+              <template #default="{ row }">{{ row.autoIncrement ? '自增' : row.generated ? '生成' : '-' }}</template>
+            </el-table-column>
+          </el-table>
+        </el-col>
+      </el-row>
+    </el-dialog>
   </div>
 </template>
 
@@ -115,6 +205,21 @@ const testing = ref(false)
 const editingId = ref(null)
 const editingVersion = ref(null)
 const hasPassword = ref(false)
+const urlMasked = ref(false)
+const passwordMode = ref('KEEP')
+const page = ref(1)
+const pageSize = ref(20)
+const total = ref(0)
+const filters = reactive({ name: '', driverId: '', enabled: '' })
+
+const metadataVisible = ref(false)
+const metadataSource = ref(null)
+const metadataLoading = ref(false)
+const columnsLoading = ref(false)
+const tables = ref([])
+const columns = ref([])
+const selectedTable = ref(null)
+
 const form = reactive({
   name: '',
   driverId: '',
@@ -149,6 +254,8 @@ function resetForm() {
     connectionTimeoutMs: 3000,
     timezone: '',
   })
+  passwordMode.value = 'KEEP'
+  urlMasked.value = false
 }
 
 function driverText(row) {
@@ -158,20 +265,35 @@ function driverText(row) {
   return row.driverCode || '-'
 }
 
-async function load() {
+async function load(targetPage = page.value) {
   loading.value = true
+  page.value = targetPage
   try {
-    const [driverItems, dataSourceItems] = await Promise.all([
+    const [driverItems, pageResult] = await Promise.all([
       api.listDrivers(),
-      api.listDatasources(),
+      api.listDatasourcesPage({
+        page: targetPage,
+        pageSize: pageSize.value,
+        sort: 'id',
+        direction: 'asc',
+        name: filters.name || undefined,
+        driverId: filters.driverId || undefined,
+        enabled: filters.enabled === '' ? undefined : filters.enabled,
+      }),
     ])
     drivers.value = driverItems
-    items.value = dataSourceItems
+    items.value = pageResult.items || []
+    total.value = pageResult.total || 0
   } catch (error) {
     ElMessage.error(errorMessage(error))
   } finally {
     loading.value = false
   }
+}
+
+function resetFilter() {
+  Object.assign(filters, { name: '', driverId: '', enabled: '' })
+  load(1)
 }
 
 function openCreate() {
@@ -187,10 +309,11 @@ function openCreate() {
 }
 
 function openEdit(row) {
+  resetForm()
   Object.assign(form, {
     name: row.name,
     driverId: row.driverId,
-    jdbcUrl: row.jdbcUrl || '',
+    jdbcUrl: row.jdbcUrlMasked ? '' : (row.jdbcUrl || ''),
     username: row.username || '',
     password: '',
     enabled: row.enabled,
@@ -204,6 +327,8 @@ function openEdit(row) {
   editingId.value = row.id
   editingVersion.value = row.version
   hasPassword.value = row.hasPassword
+  urlMasked.value = Boolean(row.jdbcUrlMasked)
+  passwordMode.value = 'KEEP'
   dialogVisible.value = true
 }
 
@@ -223,9 +348,11 @@ function buildPayload({ forTest = false } = {}) {
   }
   if (!editingId.value) {
     payload.password = form.password
-  } else if (form.password) {
-    payload.passwordAction = 'REPLACE'
-    payload.password = form.password
+  } else {
+    payload.passwordAction = passwordMode.value
+    if (passwordMode.value === 'REPLACE') {
+      payload.password = form.password
+    }
   }
   if (editingId.value && !forTest) {
     payload.version = editingVersion.value
@@ -234,22 +361,30 @@ function buildPayload({ forTest = false } = {}) {
 }
 
 async function test() {
-  testing.value = true
-  try {
-    if (editingId.value && !form.password) {
+  if (editingId.value && passwordMode.value === 'KEEP') {
+    ElMessage.warning('KEEP 模式只测试已保存配置；修改了 URL/用户名时请选择 REPLACE 并输入密码后再测试')
+    testing.value = true
+    try {
       const result = await api.testSavedDatasource(editingId.value)
       ElMessage.success(`已保存连接可用：${result.productName || ''} ${result.productVersion || ''}`.trim())
-    } else {
-      const payload = buildPayload({ forTest: true })
-      const result = await api.testConnection({
-        driverId: payload.driverId,
-        jdbcUrl: payload.jdbcUrl,
-        username: payload.username,
-        password: form.password,
-        connectionTimeoutMs: payload.connectionTimeoutMs,
-      })
-      ElMessage.success(`连接成功：${result.productName || ''} ${result.productVersion || ''}`.trim())
+    } catch (error) {
+      ElMessage.error(errorMessage(error))
+    } finally {
+      testing.value = false
     }
+    return
+  }
+  testing.value = true
+  try {
+    const payload = buildPayload({ forTest: true })
+    const result = await api.testConnection({
+      driverId: payload.driverId,
+      jdbcUrl: payload.jdbcUrl,
+      username: payload.username,
+      password: form.password,
+      connectionTimeoutMs: payload.connectionTimeoutMs,
+    })
+    ElMessage.success(`连接成功：${result.productName || ''} ${result.productVersion || ''}`.trim())
   } catch (error) {
     ElMessage.error(errorMessage(error))
   } finally {
@@ -267,7 +402,11 @@ async function save() {
     return
   }
   if (!form.jdbcUrl?.trim()) {
-    ElMessage.warning('请输入 JDBC URL')
+    ElMessage.warning(urlMasked.value ? '历史 URL 已脱敏，请重新输入不含凭据的 JDBC URL' : '请输入 JDBC URL')
+    return
+  }
+  if (editingId.value && passwordMode.value === 'REPLACE' && !form.password) {
+    ElMessage.warning('选择 REPLACE 时必须输入新密码；保持原密码请选择 KEEP')
     return
   }
   saving.value = true
@@ -278,9 +417,9 @@ async function save() {
     } else {
       await api.createDatasource(payload)
     }
-    ElMessage.success('保存成功')
+    ElMessage.success('保存成功（连接是否可用请单独点击测试连接确认）')
     dialogVisible.value = false
-    await load()
+    await load(page.value)
   } catch (error) {
     ElMessage.error(errorMessage(error))
   } finally {
@@ -297,7 +436,7 @@ async function remove(row) {
     )
     await api.deleteDatasource(row.id)
     ElMessage.success('已删除')
-    await load()
+    await load(page.value)
   } catch (error) {
     if (error !== 'cancel' && error !== 'close') {
       ElMessage.error(errorMessage(error))
@@ -305,13 +444,72 @@ async function remove(row) {
   }
 }
 
-onMounted(load)
+function tableLabel(table) {
+  return [table.catalog, table.schema, table.table].filter(Boolean).join(' / ')
+}
+
+async function openMetadata(row) {
+  metadataSource.value = row
+  metadataVisible.value = true
+  metadataLoading.value = true
+  selectedTable.value = null
+  columns.value = []
+  tables.value = []
+  try {
+    tables.value = await api.listTables(row.id)
+  } catch (error) {
+    ElMessage.error(errorMessage(error))
+  } finally {
+    metadataLoading.value = false
+  }
+}
+
+async function selectTable(table) {
+  if (!table) {
+    return
+  }
+  selectedTable.value = table
+  columnsLoading.value = true
+  columns.value = []
+  try {
+    columns.value = await api.listColumns(metadataSource.value.id, table.table, {
+      catalog: table.catalog,
+      schema: table.schema,
+    })
+  } catch (error) {
+    ElMessage.error(errorMessage(error))
+  } finally {
+    columnsLoading.value = false
+  }
+}
+
+onMounted(() => load(1))
 </script>
 
 <style scoped>
+.filter-card {
+  margin-bottom: 16px;
+}
+
+.pager {
+  margin-top: 12px;
+  justify-content: flex-end;
+}
+
 .inline-fields {
   display: flex;
   align-items: center;
   gap: 10px;
+}
+
+.password-input {
+  margin-top: 8px;
+}
+
+.field-hint {
+  color: #909399;
+  font-size: 12px;
+  line-height: 1.5;
+  margin-top: 4px;
 }
 </style>

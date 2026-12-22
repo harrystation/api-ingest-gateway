@@ -1,6 +1,8 @@
 package com.harrystation.ingest.driver;
 
+import com.harrystation.ingest.audit.AdminAuditService;
 import com.harrystation.ingest.common.ApiException;
+import com.harrystation.ingest.common.PageResponse;
 import com.harrystation.ingest.config.ConfigKeys;
 import com.harrystation.ingest.config.SystemConfigService;
 import com.harrystation.ingest.datasource.DataSourceRegistry;
@@ -41,6 +43,7 @@ public class JdbcDriverService {
     private final DataSourceRegistry dataSourceRegistry;
     private final SystemConfigService configService;
     private final Path storageRoot;
+    private final AdminAuditService auditService;
 
     public JdbcDriverService(
         JdbcDriverRepository driverRepository,
@@ -49,7 +52,8 @@ public class JdbcDriverService {
         DataSourceRepository dataSourceRepository,
         DataSourceRegistry dataSourceRegistry,
         SystemConfigService configService,
-        @Value("${app.storage.root:./data}") String storageRoot
+        @Value("${app.storage.root:./data}") String storageRoot,
+        AdminAuditService auditService
     ) {
         this.driverRepository = driverRepository;
         this.pluginFileRepository = pluginFileRepository;
@@ -58,14 +62,37 @@ public class JdbcDriverService {
         this.dataSourceRegistry = dataSourceRegistry;
         this.configService = configService;
         this.storageRoot = Path.of(storageRoot).toAbsolutePath().normalize();
+        this.auditService = auditService;
     }
 
     public List<DriverResponse> list() {
-        return driverRepository.findAll().stream().map(DriverResponse::from).toList();
+        return driverRepository.findAll().stream().map(this::toResponse).toList();
+    }
+
+    public PageResponse<DriverResponse> page(
+        int page,
+        int pageSize,
+        String sort,
+        String direction,
+        String code,
+        String name,
+        Boolean enabled
+    ) {
+        PageResponse<JdbcDriverRecord> result = driverRepository.page(
+            page, pageSize, sort, direction, code, name, enabled);
+        return PageResponse.of(
+            result.items().stream().map(this::toResponse).toList(),
+            result.total(),
+            result.page(),
+            result.pageSize());
     }
 
     public DriverResponse get(long id) {
-        return DriverResponse.from(requireDriver(id));
+        return toResponse(requireDriver(id));
+    }
+
+    private DriverResponse toResponse(JdbcDriverRecord record) {
+        return DriverResponse.from(record, dataSourceRepository.countByDriverId(record.id()));
     }
 
     public DriverResponse upload(
@@ -132,7 +159,13 @@ public class JdbcDriverService {
                 throw ex;
             }
             log.info("Uploaded JDBC driver id={}, code={}", driverId, code);
-            return DriverResponse.from(requireDriver(driverId));
+            DriverResponse response = toResponse(requireDriver(driverId));
+            auditService.noteSuccess(
+                "DRIVER_UPLOAD",
+                "jdbc_driver",
+                Long.toString(driverId),
+                "code=" + code + ", name=" + name);
+            return response;
         } catch (IOException ex) {
             throw new ApiException(HttpStatus.INTERNAL_SERVER_ERROR, "STORAGE_ERROR", "驱动文件保存失败");
         } catch (RuntimeException ex) {
@@ -162,7 +195,14 @@ public class JdbcDriverService {
                 dataSourceRegistry.retireByDriverLocked(id);
             }
         });
-        return get(id);
+        DriverResponse response = get(id);
+        auditService.noteSuccess(
+            "DRIVER_UPDATE",
+            "jdbc_driver",
+            Long.toString(id),
+            "code=" + existing.code() + ", name=" + response.name()
+                + ", enabled=" + response.enabled());
+        return response;
     }
 
     public void delete(long id) {
@@ -197,6 +237,11 @@ public class JdbcDriverService {
             if (existing.jarStoredPath() != null) {
                 deleteQuietly(Path.of(existing.jarStoredPath()));
             }
+            auditService.noteSuccess(
+                "DRIVER_DELETE",
+                "jdbc_driver",
+                Long.toString(id),
+                "code=" + existing.code() + ", name=" + existing.name());
         });
     }
 

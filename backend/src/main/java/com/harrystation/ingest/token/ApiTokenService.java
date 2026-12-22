@@ -1,6 +1,8 @@
 package com.harrystation.ingest.token;
 
+import com.harrystation.ingest.audit.AdminAuditService;
 import com.harrystation.ingest.common.ApiException;
+import com.harrystation.ingest.common.PageResponse;
 import com.harrystation.ingest.common.TokenUtil;
 import com.harrystation.ingest.data.dto.DataOperation;
 import com.harrystation.ingest.datasource.DataSourceRecord;
@@ -37,6 +39,7 @@ public class ApiTokenService {
     private final InputPluginRegistry pluginRegistry;
     private final TransactionTemplate transactionTemplate;
     private final Clock clock;
+    private final AdminAuditService auditService;
 
     public ApiTokenService(
         ApiTokenRepository repository,
@@ -44,7 +47,8 @@ public class ApiTokenService {
         DataSourceRepository dataSourceRepository,
         InputPluginRegistry pluginRegistry,
         TransactionTemplate transactionTemplate,
-        Clock clock
+        Clock clock,
+        AdminAuditService auditService
     ) {
         this.repository = repository;
         this.codec = codec;
@@ -52,10 +56,30 @@ public class ApiTokenService {
         this.pluginRegistry = pluginRegistry;
         this.transactionTemplate = transactionTemplate;
         this.clock = clock;
+        this.auditService = auditService;
     }
 
     public List<ApiTokenResponse> list() {
         return repository.findAll().stream().map(this::toResponse).toList();
+    }
+
+    public PageResponse<ApiTokenResponse> page(
+        int page,
+        int pageSize,
+        String sort,
+        String direction,
+        String name,
+        Long dataSourceId,
+        Boolean enabled,
+        Boolean revoked
+    ) {
+        PageResponse<ApiTokenRecord> result = repository.page(
+            page, pageSize, sort, direction, name, dataSourceId, enabled, revoked);
+        return PageResponse.of(
+            result.items().stream().map(this::toResponse).toList(),
+            result.total(),
+            result.page(),
+            result.pageSize());
     }
 
     public ApiTokenResponse get(long id) {
@@ -64,23 +88,31 @@ public class ApiTokenService {
 
     public ApiTokenSecretResponse create(ApiTokenRequest request) {
         TokenConfig config = validateConfig(request, null);
-        String rawToken = newRawToken();
-        long id = repository.insert(new ApiTokenRecord(
-            null,
-            config.name(),
-            config.dataSourceId(),
-            config.inputPluginCode(),
-            TokenUtil.sha256Hex(rawToken),
-            tokenPrefix(rawToken),
-            codec.writeTables(config.allowedTables()),
-            codec.writeOperations(config.allowedOperations()),
-            config.enabled(),
-            config.expiresAt(),
-            null,
-            null,
-            null,
-            null));
-        return new ApiTokenSecretResponse(rawToken, get(id));
+        return transactionTemplate.execute(status -> {
+            String rawToken = newRawToken();
+            long id = repository.insert(new ApiTokenRecord(
+                null,
+                config.name(),
+                config.dataSourceId(),
+                config.inputPluginCode(),
+                TokenUtil.sha256Hex(rawToken),
+                tokenPrefix(rawToken),
+                codec.writeTables(config.allowedTables()),
+                codec.writeOperations(config.allowedOperations()),
+                config.enabled(),
+                config.expiresAt(),
+                null,
+                null,
+                null,
+                null));
+            ApiTokenResponse response = get(id);
+            auditService.recordSuccess(
+                "TOKEN_CREATE",
+                "api_token",
+                Long.toString(id),
+                "name=" + response.name() + ", prefix=" + response.tokenPrefix());
+            return new ApiTokenSecretResponse(rawToken, response);
+        });
     }
 
     public ApiTokenResponse update(long id, ApiTokenRequest request) {
@@ -109,7 +141,14 @@ public class ApiTokenService {
             if (repository.update(updated) == 0) {
                 throw new ApiException(HttpStatus.NOT_FOUND, "NOT_FOUND", "Token 不存在");
             }
-            return get(id);
+            ApiTokenResponse response = get(id);
+            auditService.recordSuccess(
+                "TOKEN_UPDATE",
+                "api_token",
+                Long.toString(id),
+                "name=" + response.name() + ", prefix=" + response.tokenPrefix()
+                    + ", enabled=" + response.enabled());
+            return response;
         });
     }
 
@@ -120,6 +159,11 @@ public class ApiTokenService {
             if (!existing.revoked()) {
                 repository.revoke(id);
             }
+            auditService.recordSuccess(
+                "TOKEN_REVOKE",
+                "api_token",
+                Long.toString(id),
+                "name=" + existing.name() + ", prefix=" + existing.tokenPrefix());
         });
     }
 
@@ -153,7 +197,14 @@ public class ApiTokenService {
             if (repository.revoke(id) == 0) {
                 throw new ApiException(HttpStatus.CONFLICT, "TOKEN_REVOKED", "Token 状态已发生变化");
             }
-            return new ApiTokenSecretResponse(rawToken, get(newId));
+            ApiTokenResponse response = get(newId);
+            auditService.recordSuccess(
+                "TOKEN_ROTATE",
+                "api_token",
+                Long.toString(newId),
+                "oldId=" + id + ", name=" + response.name()
+                    + ", prefix=" + response.tokenPrefix());
+            return new ApiTokenSecretResponse(rawToken, response);
         });
     }
 

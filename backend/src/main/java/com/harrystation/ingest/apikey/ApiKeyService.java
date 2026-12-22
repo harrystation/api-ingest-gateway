@@ -1,6 +1,7 @@
 package com.harrystation.ingest.apikey;
 
 import com.harrystation.ingest.common.ApiException;
+import com.harrystation.ingest.common.PageResponse;
 import com.harrystation.ingest.datasource.DataSourceRepository;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -34,6 +35,27 @@ public class ApiKeyService {
         return repository.findAll().stream()
             .map(record -> ApiKeyResponse.from(record, parseAllowedTables(record.allowedTables()), null))
             .toList();
+    }
+
+    public PageResponse<ApiKeyResponse> page(
+        int page,
+        int pageSize,
+        String sort,
+        String direction,
+        String name,
+        Long dataSourceId,
+        Boolean enabled
+    ) {
+        PageResponse<ApiKeyRecord> result = repository.page(
+            page, pageSize, sort, direction, name, dataSourceId, enabled);
+        return PageResponse.of(
+            result.items().stream()
+                .map(record -> ApiKeyResponse.from(
+                    record, parseAllowedTables(record.allowedTables()), null))
+                .toList(),
+            result.total(),
+            result.page(),
+            result.pageSize());
     }
 
     public ApiKeyResponse create(ApiKeyCreateRequest request) {

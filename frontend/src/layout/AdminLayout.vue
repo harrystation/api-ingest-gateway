@@ -13,6 +13,7 @@
         <el-menu-item index="/datasources">数据源</el-menu-item>
         <el-menu-item index="/drivers">驱动管理</el-menu-item>
         <el-menu-item index="/tokens">访问 Token</el-menu-item>
+        <el-menu-item index="/input-plugins">输入能力</el-menu-item>
         <el-menu-item index="/api-keys">旧 API Key</el-menu-item>
         <el-menu-item index="/logs">调用日志</el-menu-item>
         <el-menu-item index="/users">用户管理</el-menu-item>
