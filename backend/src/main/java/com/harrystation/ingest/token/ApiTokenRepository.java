@@ -24,7 +24,8 @@ public class ApiTokenRepository {
     private static final String SELECT_COLUMNS =
         "SELECT id, name, data_source_id, input_plugin_code, token_hash, token_prefix, "
             + "allowed_tables_json, allowed_operations_json, enabled, expires_at, revoked_at, "
-            + "last_used_at, created_at, updated_at FROM api_token";
+            + "last_used_at, created_at, updated_at, owner_type, owner_user_id, grant_id, "
+            + "grant_version, allow_table_info FROM api_token";
 
     private static final RowMapper<ApiTokenRecord> ROW_MAPPER = (rs, rowNum) -> new ApiTokenRecord(
         rs.getLong("id"),
@@ -40,7 +41,12 @@ public class ApiTokenRepository {
         toInstant(rs.getTimestamp("revoked_at")),
         toInstant(rs.getTimestamp("last_used_at")),
         toInstant(rs.getTimestamp("created_at")),
-        toInstant(rs.getTimestamp("updated_at")));
+        toInstant(rs.getTimestamp("updated_at")),
+        rs.getString("owner_type"),
+        nullableLong(rs, "owner_user_id"),
+        nullableLong(rs, "grant_id"),
+        nullableLong(rs, "grant_version"),
+        rs.getBoolean("allow_table_info"));
 
     private static final Map<String, String> SORT_COLUMNS = new LinkedHashMap<>();
 
@@ -76,9 +82,24 @@ public class ApiTokenRepository {
 
     public PageResponse<ApiTokenRecord> page(int page, int pageSize, String sort, String direction,
         String name, Long dataSourceId, Boolean enabled, Boolean revoked, String status) {
+        return page(page, pageSize, sort, direction, name, dataSourceId, enabled, revoked, status, null, null);
+    }
+
+    public PageResponse<ApiTokenRecord> pageForUser(long userId, int page, int pageSize, String sort, String direction,
+        String name, Long dataSourceId, Boolean enabled, Boolean revoked, String status) {
+        return page(page, pageSize, sort, direction, name, dataSourceId, enabled, revoked, status, "USER", userId);
+    }
+
+    public PageResponse<ApiTokenRecord> page(int page, int pageSize, String sort, String direction,
+        String name, Long dataSourceId, Boolean enabled, Boolean revoked, String status,
+        String ownerType, Long ownerUserId) {
         if (status != null && !java.util.Set.of("active", "revoked", "all").contains(status)) {
             throw new com.harrystation.ingest.common.ApiException(org.springframework.http.HttpStatus.BAD_REQUEST,
                 "VALIDATION_ERROR", "未知Token状态筛选");
+        }
+        if (ownerType != null && !java.util.Set.of("ADMIN", "USER").contains(ownerType)) {
+            throw new com.harrystation.ingest.common.ApiException(org.springframework.http.HttpStatus.BAD_REQUEST,
+                "VALIDATION_ERROR", "归属类型只能是 ADMIN 或 USER");
         }
         PageParams params = PageParams.of(
             page,
@@ -106,6 +127,14 @@ public class ApiTokenRepository {
         }
         if (revoked != null) {
             where.append(revoked ? " AND revoked_at IS NOT NULL" : " AND revoked_at IS NULL");
+        }
+        if (ownerType != null) {
+            where.append(" AND owner_type = ?");
+            args.add(ownerType);
+        }
+        if (ownerUserId != null) {
+            where.append(" AND owner_user_id = ?");
+            args.add(ownerUserId);
         }
         Long total = jdbcTemplate.queryForObject(
             "SELECT COUNT(*) FROM api_token" + where,
@@ -141,6 +170,28 @@ public class ApiTokenRepository {
             .findFirst();
     }
 
+    public Optional<ApiTokenRecord> findByIdForUser(long userId, long id) {
+        return jdbcTemplate.query(
+                SELECT_COLUMNS + " WHERE id = ? AND owner_type = 'USER' AND owner_user_id = ? "
+                    + "AND id NOT IN (SELECT token_id FROM api_token_archive)",
+                ROW_MAPPER,
+                id,
+                userId)
+            .stream()
+            .findFirst();
+    }
+
+    public Optional<ApiTokenRecord> findByIdForUpdateForUser(long userId, long id) {
+        return jdbcTemplate.query(
+                SELECT_COLUMNS + " WHERE id = ? AND owner_type = 'USER' AND owner_user_id = ? "
+                    + "AND id NOT IN (SELECT token_id FROM api_token_archive) FOR UPDATE",
+                ROW_MAPPER,
+                id,
+                userId)
+            .stream()
+            .findFirst();
+    }
+
     public Optional<ApiTokenRecord> findByTokenHash(String tokenHash) {
         return jdbcTemplate.query(SELECT_COLUMNS + " WHERE token_hash = ?", ROW_MAPPER, tokenHash)
             .stream()
@@ -152,8 +203,9 @@ public class ApiTokenRepository {
         jdbcTemplate.update(connection -> {
             PreparedStatement ps = connection.prepareStatement(
                 "INSERT INTO api_token (name, data_source_id, input_plugin_code, token_hash, token_prefix, "
-                    + "allowed_tables_json, allowed_operations_json, enabled, expires_at, updated_at) "
-                    + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)",
+                    + "allowed_tables_json, allowed_operations_json, enabled, expires_at, updated_at, "
+                    + "owner_type, owner_user_id, grant_id, grant_version, allow_table_info) "
+                    + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, ?, ?, ?, ?, ?)",
                 Statement.RETURN_GENERATED_KEYS);
             ps.setString(1, record.name());
             ps.setLong(2, record.dataSourceId());
@@ -168,6 +220,11 @@ public class ApiTokenRepository {
             } else {
                 ps.setTimestamp(9, Timestamp.from(record.expiresAt()));
             }
+            ps.setString(10, record.ownerType());
+            ps.setObject(11, record.ownerUserId());
+            ps.setObject(12, record.grantId());
+            ps.setObject(13, record.grantVersion());
+            ps.setBoolean(14, record.allowTableInfo());
             return ps;
         }, keyHolder);
         return GeneratedKeys.requireLongId(keyHolder);
@@ -176,13 +233,15 @@ public class ApiTokenRepository {
     public int update(ApiTokenRecord record) {
         return jdbcTemplate.update(
             "UPDATE api_token SET name = ?, data_source_id = ?, input_plugin_code = ?, "
-                + "allowed_tables_json = ?, allowed_operations_json = ?, enabled = ?, expires_at = ?, "
-                + "updated_at = CURRENT_TIMESTAMP WHERE id = ? AND id NOT IN (SELECT token_id FROM api_token_archive)",
+                + "allowed_tables_json = ?, allowed_operations_json = ?, allow_table_info = ?, enabled = ?, "
+                + "expires_at = ?, updated_at = CURRENT_TIMESTAMP "
+                + "WHERE id = ? AND id NOT IN (SELECT token_id FROM api_token_archive)",
             record.name(),
             record.dataSourceId(),
             record.inputPluginCode(),
             record.allowedTablesJson(),
             record.allowedOperationsJson(),
+            record.allowTableInfo(),
             record.enabled(),
             record.expiresAt() == null ? null : Timestamp.from(record.expiresAt()),
             record.id());
@@ -193,6 +252,22 @@ public class ApiTokenRepository {
             "UPDATE api_token SET revoked_at = CURRENT_TIMESTAMP, enabled = FALSE, "
                 + "updated_at = CURRENT_TIMESTAMP WHERE id = ? AND revoked_at IS NULL",
             id);
+    }
+
+    public int revokeUserTokensByGrant(long grantId) {
+        return jdbcTemplate.update(
+            "UPDATE api_token SET revoked_at = CURRENT_TIMESTAMP, enabled = FALSE, "
+                + "updated_at = CURRENT_TIMESTAMP "
+                + "WHERE grant_id = ? AND owner_type = 'USER' AND revoked_at IS NULL",
+            grantId);
+    }
+
+    public int revokeUserTokensByOwner(long ownerUserId) {
+        return jdbcTemplate.update(
+            "UPDATE api_token SET revoked_at = CURRENT_TIMESTAMP, enabled = FALSE, "
+                + "updated_at = CURRENT_TIMESTAMP "
+                + "WHERE owner_user_id = ? AND owner_type = 'USER' AND revoked_at IS NULL",
+            ownerUserId);
     }
 
     public void archive(long id) {
@@ -206,5 +281,10 @@ public class ApiTokenRepository {
 
     private static Instant toInstant(Timestamp timestamp) {
         return timestamp == null ? null : timestamp.toInstant();
+    }
+
+    private static Long nullableLong(java.sql.ResultSet rs, String column) throws java.sql.SQLException {
+        long value = rs.getLong(column);
+        return rs.wasNull() ? null : value;
     }
 }

@@ -44,6 +44,20 @@ public class GrantTableValidator {
         DataSourceRecord dataSource,
         List<TableIdentity> requestedTables
     ) {
+        return resolveAuthorizedAndNormalize(dataSource, requestedTables, requestedTables, true);
+    }
+
+    /**
+     * Resolves user-requested table identities against the grant's canonical
+     * allowed tables. With notFoundAsBadRequest=false, a nonexistent or
+     * unauthorized table is a uniform 403 to avoid probing.
+     */
+    public List<TableIdentity> resolveAuthorizedAndNormalize(
+        DataSourceRecord dataSource,
+        List<TableIdentity> authorizedTables,
+        List<TableIdentity> requestedTables,
+        boolean notFoundAsBadRequest
+    ) {
         if (requestedTables == null || requestedTables.isEmpty()) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "至少授权一张表");
         }
@@ -65,10 +79,10 @@ public class GrantTableValidator {
                 ResolvedTable resolved = physicalTableResolver.resolveAuthorized(
                     connection,
                     dataSource,
-                    List.of(requested),
+                    authorizedTables,
                     requested,
-                    "目标表不存在或无权访问",
-                    true);
+                    "表不存在或无权访问",
+                    notFoundAsBadRequest);
                 TableIdentity physical = new TableIdentity(
                     resolved.catalog(),
                     resolved.schema(),

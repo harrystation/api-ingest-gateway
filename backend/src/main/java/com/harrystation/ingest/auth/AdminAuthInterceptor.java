@@ -58,11 +58,16 @@ public class AdminAuthInterceptor implements HandlerInterceptor {
         }
         String uri = request.getRequestURI();
         boolean adminPath = uri.equals("/api/admin") || uri.startsWith("/api/admin/");
+        boolean mePath = uri.equals("/api/me") || uri.startsWith("/api/me/");
         if (adminPath && !user.isAdmin()) {
             writeError(request, response, HttpServletResponse.SC_FORBIDDEN, "FORBIDDEN", "需要管理员权限");
             return false;
         }
-        if (adminPath && user.mustChangePassword()) {
+        if (mePath && !"USER".equalsIgnoreCase(user.role())) {
+            writeError(request, response, HttpServletResponse.SC_FORBIDDEN, "FORBIDDEN", "仅普通用户可访问");
+            return false;
+        }
+        if ((adminPath || mePath) && user.mustChangePassword()) {
             writeError(request, response, HttpServletResponse.SC_FORBIDDEN, "PASSWORD_CHANGE_REQUIRED", "请先修改初始密码");
             return false;
         }

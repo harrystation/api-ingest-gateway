@@ -233,7 +233,8 @@ class MySqlLastAdminIT {
             refreshTokenRepository,
             new TransactionTemplate(transactionManager),
             guard,
-            auditService);
+            auditService,
+            new com.harrystation.ingest.token.ApiTokenRepository(jdbcTemplate));
         UserService serviceB = new UserService(
             repository,
             passwordEncoder,
@@ -241,7 +242,8 @@ class MySqlLastAdminIT {
             refreshTokenRepository,
             new TransactionTemplate(transactionManager),
             guard,
-            auditService);
+            auditService,
+            new com.harrystation.ingest.token.ApiTokenRepository(jdbcTemplate));
         long adminA = repository.insert("last-admin-a-" + UUID.randomUUID(), "hash", "ADMIN", true, false);
         long adminB = repository.insert("last-admin-b-" + UUID.randomUUID(), "hash", "ADMIN", true, false);
         return new Fixture(jdbcTemplate, repository, guard, serviceA, serviceB, adminA, adminB);

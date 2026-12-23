@@ -39,6 +39,7 @@ class DataSourceGrantMigrationTests {
         Flyway latest = Flyway.configure()
             .dataSource(url, "sa", "")
             .locations("classpath:db/migration")
+            .target("7")
             .load();
         MigrateResult result = latest.migrate();
         assertEquals(1, result.migrationsExecuted);

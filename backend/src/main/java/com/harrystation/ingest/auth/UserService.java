@@ -3,6 +3,7 @@ package com.harrystation.ingest.auth;
 import com.harrystation.ingest.audit.AdminAuditService;
 import com.harrystation.ingest.common.ApiException;
 import com.harrystation.ingest.common.PageResponse;
+import com.harrystation.ingest.token.ApiTokenRepository;
 import java.util.List;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
@@ -20,6 +21,7 @@ public class UserService {
     private final TransactionTemplate transactionTemplate;
     private final AdminMembershipGuard adminMembershipGuard;
     private final AdminAuditService auditService;
+    private final ApiTokenRepository apiTokenRepository;
 
     public UserService(
         UserRepository userRepository,
@@ -28,7 +30,8 @@ public class UserService {
         RefreshTokenRepository refreshTokenRepository,
         TransactionTemplate transactionTemplate,
         AdminMembershipGuard adminMembershipGuard,
-        AdminAuditService auditService
+        AdminAuditService auditService,
+        ApiTokenRepository apiTokenRepository
     ) {
         this.userRepository = userRepository;
         this.passwordEncoder = passwordEncoder;
@@ -37,6 +40,7 @@ public class UserService {
         this.transactionTemplate = transactionTemplate;
         this.adminMembershipGuard = adminMembershipGuard;
         this.auditService = auditService;
+        this.apiTokenRepository = apiTokenRepository;
     }
 
     public List<UserRecord> list() {
@@ -123,12 +127,19 @@ public class UserService {
                 // must not leave a refresh path for an old session.
                 refreshTokenRepository.revokeAllForUser(id);
             }
+            int userTokensRevoked = 0;
+            if (existing.enabled() && !enabled) {
+                // Lock order: user row (already held) -> USER-owned tokens.
+                // ADMIN tokens have no owner and are deliberately untouched.
+                userTokensRevoked = apiTokenRepository.revokeUserTokensByOwner(id);
+            }
             UserRecord updated = get(id);
             auditService.recordSuccess(
                 "USER_UPDATE",
                 "user",
                 Long.toString(id),
-                "role=" + updated.role() + ", enabled=" + updated.enabled());
+                "role=" + updated.role() + ", enabled=" + updated.enabled()
+                    + ", userTokensRevoked=" + userTokensRevoked);
             return updated;
         });
     }

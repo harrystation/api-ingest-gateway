@@ -18,6 +18,7 @@ import org.springframework.web.servlet.HandlerInterceptor;
 public class AdminAuditInterceptor implements HandlerInterceptor {
 
     private static final String ADMIN_PREFIX = "/api/admin/";
+    private static final String ME_TOKEN_PREFIX = "/api/me/tokens";
 
     private final AdminAuditService auditService;
 
@@ -99,6 +100,18 @@ public class AdminAuditInterceptor implements HandlerInterceptor {
     }
 
     private static String[] object(String path) {
+        if (path.equals(ME_TOKEN_PREFIX)) {
+            return new String[] {"api_token", null};
+        }
+        if (path.startsWith(ME_TOKEN_PREFIX + "/")) {
+            String rest = path.substring(ME_TOKEN_PREFIX.length() + 1);
+            if (rest.equals("delete") || rest.equals("page") || rest.isEmpty()) {
+                return new String[] {"api_token", null};
+            }
+            int slash = rest.indexOf('/');
+            String id = slash < 0 ? rest : rest.substring(0, slash);
+            return new String[] {"api_token", emptyToNull(id)};
+        }
         int index = path.indexOf(ADMIN_PREFIX);
         if (index < 0) {
             return new String[] {null, null};

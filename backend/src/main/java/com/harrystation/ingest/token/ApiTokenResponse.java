@@ -19,6 +19,15 @@ public record ApiTokenResponse(
     Instant revokedAt,
     Instant lastUsedAt,
     Instant createdAt,
-    Instant updatedAt
+    Instant updatedAt,
+    String ownerType,
+    String ownerUserId,
+    String ownerUsername,
+    String grantId,
+    Long grantVersion,
+    boolean allowTableInfo,
+    List<TableIdentity> effectiveAllowedTables,
+    List<DataOperation> effectiveAllowedOperations,
+    boolean effectiveAllowTableInfo
 ) {
 }

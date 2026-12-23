@@ -9,6 +9,7 @@ import com.harrystation.ingest.data.dto.DataOperation;
 import com.harrystation.ingest.datasource.DataSourceRecord;
 import com.harrystation.ingest.datasource.DataSourceRepository;
 import com.harrystation.ingest.token.ApiTokenCodec;
+import com.harrystation.ingest.token.ApiTokenRepository;
 import com.harrystation.ingest.token.TableIdentity;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -36,6 +37,7 @@ public class DataSourceGrantService {
     private final ApiTokenCodec codec;
     private final TransactionTemplate transactionTemplate;
     private final AdminAuditService auditService;
+    private final ApiTokenRepository tokenRepository;
 
     public DataSourceGrantService(
         DataSourceGrantRepository repository,
@@ -44,7 +46,8 @@ public class DataSourceGrantService {
         GrantTableValidator tableValidator,
         ApiTokenCodec codec,
         TransactionTemplate transactionTemplate,
-        AdminAuditService auditService
+        AdminAuditService auditService,
+        ApiTokenRepository tokenRepository
     ) {
         this.repository = repository;
         this.dataSourceRepository = dataSourceRepository;
@@ -53,6 +56,7 @@ public class DataSourceGrantService {
         this.codec = codec;
         this.transactionTemplate = transactionTemplate;
         this.auditService = auditService;
+        this.tokenRepository = tokenRepository;
     }
 
     public PageResponse<DataSourceGrantResponse> page(
@@ -136,7 +140,7 @@ public class DataSourceGrantService {
                     "DATA_SOURCE_GRANT_CREATE",
                     "data_source_grant",
                     Long.toString(id),
-                    grantSummary(created, normalizedTables.size()));
+                    grantSummary(created, normalizedTables.size(), 0));
                 return response;
             });
         } catch (DuplicateKeyException ex) {
@@ -204,13 +208,14 @@ public class DataSourceGrantService {
             if (updated == 0) {
                 throw new ApiException(HttpStatus.CONFLICT, "VERSION_CONFLICT", "授权已被其他操作修改，请刷新后重试");
             }
+            int userTokensRevoked = tokenRepository.revokeUserTokensByGrant(id);
             DataSourceGrantRecord fresh = requireGrant(id);
             DataSourceGrantResponse response = toResponse(fresh, user, dataSource);
             auditService.recordSuccess(
                 "DATA_SOURCE_GRANT_UPDATE",
                 "data_source_grant",
                 Long.toString(id),
-                grantSummary(fresh, normalizedTables.size()));
+                grantSummary(fresh, normalizedTables.size(), userTokensRevoked));
             return response;
         });
     }
@@ -250,6 +255,7 @@ public class DataSourceGrantService {
             if (repository.deleteCurrent(existing.userId(), existing.dataSourceId(), id) == 0) {
                 throw new ApiException(HttpStatus.CONFLICT, "VERSION_CONFLICT", "授权当前指针已变化，请刷新后重试");
             }
+            int userTokensRevoked = tokenRepository.revokeUserTokensByGrant(id);
             DataSourceGrantRecord fresh = requireGrant(id);
             DataSourceRecord dataSource = requireDataSource(fresh.dataSourceId());
             DataSourceGrantResponse response = toResponse(fresh, user, dataSource);
@@ -257,7 +263,7 @@ public class DataSourceGrantService {
                 "DATA_SOURCE_GRANT_REVOKE",
                 "data_source_grant",
                 Long.toString(id),
-                grantSummary(fresh, codec.readTables(fresh.allowedTablesJson()).size()));
+                grantSummary(fresh, codec.readTables(fresh.allowedTablesJson()).size(), userTokensRevoked));
             return response;
         });
     }
@@ -413,12 +419,13 @@ public class DataSourceGrantService {
         }
     }
 
-    private static String grantSummary(DataSourceGrantRecord grant, int tableCount) {
+    private static String grantSummary(DataSourceGrantRecord grant, int tableCount, int userTokensRevoked) {
         return "userId=" + grant.userId()
             + ", dataSourceId=" + grant.dataSourceId()
             + ", version=" + grant.version()
             + ", allowedOperations=" + grant.allowedOperationsJson()
             + ", allowTableInfo=" + grant.allowTableInfo()
-            + ", tables=" + tableCount;
+            + ", tables=" + tableCount
+            + ", userTokensRevoked=" + userTokensRevoked;
     }
 }

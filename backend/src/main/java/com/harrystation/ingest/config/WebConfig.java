@@ -23,8 +23,8 @@ public class WebConfig implements WebMvcConfigurer {
     @Override
     public void addInterceptors(InterceptorRegistry registry) {
         registry.addInterceptor(adminAuthInterceptor)
-            .addPathPatterns("/api/admin/**", "/api/auth/me", "/api/auth/change-password");
+            .addPathPatterns("/api/admin/**", "/api/me/**", "/api/auth/me", "/api/auth/change-password");
         registry.addInterceptor(adminAuditInterceptor)
-            .addPathPatterns("/api/admin/**");
+            .addPathPatterns("/api/admin/**", "/api/me/**");
     }
 }

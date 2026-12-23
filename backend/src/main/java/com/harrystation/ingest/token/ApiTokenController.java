@@ -38,9 +38,13 @@ public class ApiTokenController {
         @RequestParam(required = false) Long dataSourceId,
         @RequestParam(required = false) Boolean enabled,
         @RequestParam(required = false) Boolean revoked,
-        @RequestParam(required = false) String status
+        @RequestParam(required = false) String status,
+        @RequestParam(required = false) String ownerType,
+        @RequestParam(required = false) Long ownerUserId
     ) {
-        return service.page(page, pageSize, sort, direction, name, dataSourceId, enabled, revoked, status);
+        return service.page(
+            page, pageSize, sort, direction, name, dataSourceId, enabled, revoked,
+            status, ownerType, ownerUserId);
     }
 
     @GetMapping("/{id}")

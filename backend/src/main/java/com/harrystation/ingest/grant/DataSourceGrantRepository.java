@@ -101,6 +101,17 @@ public class DataSourceGrantRepository {
             params.pageSize());
     }
 
+    public List<DataSourceGrantRecord> findActiveCurrentByUser(long userId) {
+        return jdbcTemplate.query(
+            SELECT_COLUMNS + " WHERE user_id = ? AND revoked_at IS NULL "
+                + "AND id IN (SELECT grant_id FROM data_source_grant_current WHERE user_id = ?) "
+                + "AND data_source_id IN (SELECT id FROM data_source WHERE enabled = TRUE) "
+                + "ORDER BY data_source_id, id",
+            ROW_MAPPER,
+            userId,
+            userId);
+    }
+
     public Optional<DataSourceGrantRecord> findById(long id) {
         return jdbcTemplate.query(SELECT_COLUMNS + " WHERE id = ?", ROW_MAPPER, id)
             .stream()
