@@ -1,6 +1,6 @@
 # V1.2 用户数据源授权设计
 
-状态：**Step 1 已通过 review；Step 2 已实现并等待 review（本文件仍是全部 V1.2 的设计基线）**。Step 2 已实现数据源能力上限/`allowTableInfo`、ADMIN 用户授权后端、V7、真实表身份校验、锁/版本/审计；USER Token、Token 关联失效、table-info 执行、运行时上限拦截和前端仍属后续步骤。
+状态：**Step 1/2 已通过 review；Step 3 已实现并等待 review（本文件仍是全部 V1.2 的设计基线）**。Step 2 已实现数据源能力上限/`allowTableInfo`、ADMIN 用户授权后端、V7、真实表身份校验、锁/版本/审计；Step 3 已实现 V8、用户 Token 归属、`/api/me/**` 投影与自助 Token、授权/用户变更时的关联失效、管理端用户 Token 管理、H2/MySQL/并发专项；table-info 执行、运行时授权交集、排队重查和完整前端仍属 Step 4/5。
 
 基线与版本：
 
@@ -182,7 +182,7 @@ effectiveTableInfo
 - 只能修改表集合、CRUD 操作集合和 `allowTableInfo`；用户、数据源不变；修改后仍必须至少有一项能力。
 - 编辑能力字段是补丁语义：省略/JSON null 的 `allowedOperations` 保留现有 CRUD 集合，显式 `[]` 清空；省略/JSON null 的 `allowTableInfo` 保留现有值，显式 false 关闭。最终配置在事务内与锁定的当前授权合并后，再检查至少一项能力和数据源上限；不能用事务外读取的过期原值覆盖新版本。
 - 响应中的 `effectiveAllowedOperations`/`effectiveAllowTableInfo` 只有在授权未撤销、是当前指针、目标用户启用、数据源启用时才按“保存值 ∩ 数据源当前上限”计算；否则返回 `[]`/false。保存的 `allowedOperations`/`allowTableInfo` 始终原样返回。
-- 编辑成功时，**该授权关联的所有用户 Token 在同一事务内失效**。首版规则是直接撤销这些 Token（`revoked_at`），不保留“改回原范围/重新开启 tableInfo 后恢复旧 Token”的语义；用户需要重新创建 Token。**Step 2 尚未创建 V8 Token 关联字段，因此本步只递增授权版本并写审计，不执行 Token 失效；该行为在 Step 3/4 随 Token 关联和运行时拦截完整接入，不能标为 Step 2 已验收。**
+- 编辑成功时，**该授权关联的所有用户 Token 在同一事务内失效**。首版规则是直接撤销这些 Token（`revoked_at`），不保留“改回原范围/重新开启 tableInfo 后恢复旧 Token”的语义；用户需要重新创建 Token。**Step 3 已通过 V8 的 `grant_id`/`grant_version` 实现该关联失效；Step 2 的验收仍只覆盖当时的授权版本/审计，不把该行为算作 Step 2 验收。数据面运行时交集与排队重查仍在 Step 4。**
 - 编辑失败（例如表验证失败、操作超出数据源上限）必须整体回滚，不留下成功审计或部分改动。
 - 页面必须在保存前提示“将使该授权下所有现有 Token 失效”。
 
@@ -262,7 +262,7 @@ ADMIN 可以查看、编辑配置范围、轮换、撤销和软删除用户 Toke
 
 - 保持 `V1`～`V6` 原样。新增迁移从 `V7` 开始，计划拆为：
   - `V7`：数据源 CRUD 上限/`allow_table_info` + 用户授权（历史表 + 当前指针表，含一致性复合外键）。
-  - `V8`：Token 归属类型/归属用户/授权关联/授权版本/`allow_table_info` + 约束/索引/历史回填。
+  - `V8`：Token 归属类型/归属用户/授权关联/授权版本/`allow_table_info` + 约束/索引/历史回填。**Step 3 已实现：`owner_type`、`owner_user_id`、`grant_id`、`grant_version`、`allow_table_info`；`ADMIN/USER` 形态 CHECK、双 FK 与 `(grant_id,owner_user_id,data_source_id)` 复合 FK、能力 CHECK、两个索引；历史行回填 ADMIN 且 table-info=false。**
 - 实际文件名和顺序以各步实现时冻结为准；本步骤不生成迁移文件。
 - H2（MySQL 模式）和真实 MySQL 都必须验证迁移、回填、约束、外键和并发；不能只验证 H2。
 
@@ -528,7 +528,7 @@ data_source（如依赖/修改）
 
 ## 10. 审计与可观测性
 
-- 新增管理审计动作：`DATA_SOURCE_GRANT_CREATE`、`DATA_SOURCE_GRANT_UPDATE`、`DATA_SOURCE_GRANT_REVOKE`；对象类型 `data_source_grant`；摘要包含目标 userId、数据源、版本、CRUD 能力、`allowTableInfo` 和表数量，不包含密码、JDBC URL 或 Token 明文。**Step 2 不含影响 Token 数量；该字段随 Step 3 Token 关联接入。**
+- 新增管理审计动作：`DATA_SOURCE_GRANT_CREATE`、`DATA_SOURCE_GRANT_UPDATE`、`DATA_SOURCE_GRANT_REVOKE`；对象类型 `data_source_grant`；摘要包含目标 userId、数据源、版本、CRUD 能力、`allowTableInfo` 和表数量，不包含密码、JDBC URL 或 Token 明文。**Step 3 已加入 `userTokensRevoked`（本次新撤销的用户 Token 数），`USER_UPDATE` 同样加入；ADMIN Token 不计入。**
 - ADMIN 对用户 Token 的编辑/轮换/撤销/删除沿用 `TOKEN_*` 动作，摘要增加归属用户/授权信息；创建人记为 ADMIN。
 - USER 自助 Token 操作写入同一审计表，操作者记为 USER（已确认；实现时扩展 `/api/me/**` 审计上下文，记录真实 actor/IP/trace）。失败/未通过认证的请求按现有语义记录；登录/认证失败不伪造业务成功。
 - 用户停用/启用沿用 `USER_UPDATE`，摘要补充失效的用户 Token 数量；角色/停用与 Token 失效同事务。
@@ -605,4 +605,4 @@ Token 页面（ADMIN 与 USER 共用行为、不同数据范围）：
 
 - 本文件、API 契约和验收计划是 Step 1 全部产出；review 修复追加在 `6ae8609` 之后，没有创建 Java 类、Vue 组件、SQL 文件或修改运行中服务。
 - 当前工作区在修复前为干净 `6ae8609`；本步骤只新增/更新 Markdown 文档。
-- Step 2 数据源上限与 ADMIN 用户授权后端（包括 `allowTableInfo` 字段、V7、测试和验收记录）已完成并等待 review；Step 3 只有在 Step 2 review 通过后才开始。Step 2 未改 V1～V6、未创建 V8、未实现 USER Token/table-info/完整前端、未部署。
+- Step 2 数据源上限与 ADMIN 用户授权后端（包括 `allowTableInfo` 字段、V7、测试和验收记录）已通过 review；Step 3 已完成 V8、用户 Token 归属、USER 自助接口、关联失效、管理端兼容与 H2/MySQL/并发专项，等待 review。Step 3 未改 V1～V7、未实现 Step 4 运行时授权交集/table-info 执行、未做完整前端、未部署，也不能独立部署。

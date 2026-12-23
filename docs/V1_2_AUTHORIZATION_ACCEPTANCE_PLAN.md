@@ -111,6 +111,22 @@
 - 审计：授权/Token/用户停用成功同事务；授权或 Token 创建失败无成功审计；成功审计写入失败回滚业务；USER 自助审计 actor 为 USER；摘要脱敏；table-info 不写管理审计但写脱敏 data_call_log。
 - 页面：ADMIN 授权页、数据源 CRUD/table-info 开关、Token 归属/能力筛选、USER 我的数据源/我的 Token、受限创建/编辑/轮换、批量软删除、无授权提示、无连接信息；本版不要求 table-info 浏览器页面。
 
+### 3.3 Step 3 实现测试与契约澄清
+
+Step 3 已新增：
+
+- H2 主合同：[UserTokenApiTests.java](../backend/src/test/java/com/harrystation/ingest/token/UserTokenApiTests.java)（8 项）、[UserTokenMigrationTests.java](../backend/src/test/java/com/harrystation/ingest/token/UserTokenMigrationTests.java)（V7→V8、历史回填、CHECK/复合 FK）。
+- H2 受控并发：[UserTokenConcurrencyTests.java](../backend/src/test/java/com/harrystation/ingest/token/UserTokenConcurrencyTests.java)（9 项）：Token 创建 vs 授权编辑/撤销/数据源能力收缩；Token 轮换 vs 授权编辑；Token 轮换 vs 用户停用；授权批量撤销 vs 轮换；ADMIN+USER 同时编辑同一 Token；软删除 vs 撤销；软删除与轮换不同 Token；H2 最终数据库状态断言。
+- 真实 MySQL：[MySqlUserTokenIT.java](../backend/src/test/java/com/harrystation/ingest/token/MySqlUserTokenIT.java)（用户 Token 生命周期/授权失效/用户停用/数据源暂停/归属与复合 FK 约束）和 [MySqlMigrationVerifier.java](../backend/src/test/java/com/harrystation/ingest/tools/MySqlMigrationVerifier.java)（空库 V1→V8、V1→V8 升级、V7→V8 历史回填、重复启动）；入口 [verify-v12-step3-mysql.ps1](../scripts/verify-v12-step3-mysql.ps1)。
+- Step 3 明确/补齐的契约（同步在 API 文档）：
+  - `GET /api/me/data-sources` 使用 `{"items":[...]}`，只返回用户启用、授权未撤销、当前指针且数据源启用的有效授权；数据源停用不显示，也不撤销已有用户 Token。
+  - `GET /api/me/data-sources/{id}/columns` 必须同时有当前授权的 `allowTableInfo=true` 和数据源当前 `allowTableInfo=true`；只有 CRUD（包括只有 INSERT）不能看结构。
+  - USER Token 请求不包含 `inputPluginCode`，服务端固定 `json`；出现该字段按未知字段 400。
+  - USER Token 编辑为补丁语义：名称/表/操作/`allowTableInfo`/`enabled` 省略或 null 保留；`expiresAt` 省略或 null 清除；显式 `[]` 清空 CRUD，最终必须至少一项能力。
+  - ADMIN 编辑 USER Token 使用同一补丁语义，但 `dataSourceId`/`inputPluginCode` 只能省略、null 或传当前值；其他值 403。ADMIN Token 编辑保持 V1.1 语义。
+  - V8 历史 `api_token` 全部 ADMIN、owner/grant 为空、`allow_table_info=false`；不创建用户 Token。
+- Step 3 未实现的 Step 4 内容保持：`/api/v1/table-info` 执行、`/api/v1/data` 的运行时授权交集、排队后重查、完整前端；因此 Step 3 不能独立部署。
+
 ## 4. 迁移与升级验证
 
 1. H2：新建 V1→V8、旧数据 V1→V8、V6→V7→V8、重复启动。检查字段默认值、约束、外键、当前授权指针复合外键、历史授权。

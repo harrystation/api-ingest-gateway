@@ -1,17 +1,18 @@
 openapi: 3.0.3
 info:
   title: API Data Gateway API
-  version: 1.2.0-step2
+  version: 1.2.0-step3
   license:
     name: Internal proprietary use only
     url: https://github.com/harrystation/ai-ingest-gateway
   description: |
     Step 8 release-acceptance contract for machine-token data execution, admin authentication, users, tokens, data sources and runtime management.
 
-    Implemented through V1.2 Step 2 (development; not a released V1.2):
+    Implemented through V1.2 Step 3 (development; not a released V1.2):
     - data source `allowedOperations` / `allowTableInfo` capability fields and V7 migration
     - ADMIN user data source grant history/current pointer, physical-table validation, version conflict and audit
-    - V1.2 Step 2 does NOT yet implement USER self-service `/api/me`, `POST /api/v1/table-info` execution, token owner/grant fields, or the complete frontend. Those remain future work and are not described here as available.
+    - V8 token owner/grant/version fields, USER self-service `/api/me/data-sources` and `/api/me/tokens`, table-info-only tokens, and grant/user-change token invalidation
+    - Step 3 does NOT yet implement `POST /api/v1/table-info` execution, runtime data-plane grant/table/tableInfo intersection or queue recheck, or the complete frontend. Step 3 is not independently deployable in place of a Step 4 build.
 
     Implemented through Step 8:
     - `POST /api/v1/data` JSON input plugin with INSERT, SELECT, UPDATE and DELETE
@@ -37,6 +38,8 @@ tags:
     description: ADMIN user data source grant history/current authorizations (V1.2 Step 2).
   - name: Tokens
     description: Machine token lifecycle, table/operation grants, rotation and revocation.
+  - name: Me
+    description: USER self-service data source, table/column and owned-token APIs (V1.2 Step 3).
   - name: InputPlugins
     description: Installed JSON input plugin descriptors and supported operations.
   - name: Drivers
@@ -600,7 +603,7 @@ paths:
       operationId: putAdminTokensById
       tags: [Tokens]
       summary: Update machine token configuration
-      description: Revoked tokens cannot be modified or re-enabled. Full replacement semantics apply except enabled defaults to the existing value when omitted.
+      description: Revoked tokens cannot be modified or re-enabled. ADMIN-owned tokens keep V1.1 full replacement semantics except enabled defaults to the existing value when omitted. USER-owned tokens use patch semantics and cannot have dataSourceId, owner/grant fields or inputPluginCode changed; dataSourceId/inputPluginCode may be omitted, null or sent with their current value.
       security:
         - adminBearer: []
       requestBody:
@@ -1780,7 +1783,7 @@ paths:
       operationId: getAdminTokensPage
       tags: [Tokens]
       summary: Paged machine tokens
-      description: SQL-paginated tokens. Filters include status=active/revoked/all, name, dataSourceId, enabled and revoked. Soft-deleted entries are always hidden; omitted status preserves compatibility. Accepted sort keys are id, name, createdAt, updatedAt. Default sort is id desc. Raw token secrets are never returned by this query.
+      description: SQL-paginated tokens including ADMIN- and USER-owned rows. Filters include status=active/revoked/all, name, dataSourceId, enabled, revoked, ownerType=ADMIN/USER and ownerUserId. Soft-deleted entries are always hidden; omitted status preserves compatibility. Accepted sort keys are id, name, createdAt, updatedAt. Default sort is id desc. Raw token secrets are never returned by this query.
       security:
         - adminBearer: []
       parameters:
@@ -1809,6 +1812,12 @@ paths:
           in: query
           schema:
             type: boolean
+        - name: ownerType
+          in: query
+          schema: {type: string, enum: [ADMIN, USER]}
+        - name: ownerUserId
+          in: query
+          schema: {type: integer, format: int64, minimum: 1}
       responses:
         '200':
           description: Paged tokens
@@ -1997,13 +2006,372 @@ paths:
         '403': {description: ADMIN required}
         '404': {description: Missing or already deleted; whole batch rolled back}
         '409': {description: TOKEN_NOT_REVOKED; whole batch rolled back}
+  /api/me/data-sources:
+    get:
+      operationId: getMeDataSources
+      tags: [Me]
+      summary: List the current USER's effective data source grants
+      description: Returns only current, non-revoked grants for an enabled user whose data source is enabled. The projection contains no JDBC URL, credentials, driver, pool or internal connection configuration. Data source disabling hides the grant but does not revoke existing user tokens.
+      security:
+        - userBearer: []
+      responses:
+        '200':
+          description: Current effective data source grants
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserDataSourceListResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/me/data-sources/{dataSourceId}/tables:
+    parameters:
+      - name: dataSourceId
+        in: path
+        required: true
+        schema: {type: integer, format: int64}
+    get:
+      operationId: getMeDataSourcesTables
+      tags: [Me]
+      summary: List only the current USER's authorized physical tables
+      description: Resolves only tables in the current effective grant; never returns tables outside the grant. Data source disabled or no current grant is rejected.
+      security:
+        - userBearer: []
+      parameters:
+        - name: catalog
+          in: query
+          schema: {type: string}
+        - name: schema
+          in: query
+          schema: {type: string}
+      responses:
+        '200':
+          description: Authorized tables
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TableListResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          description: Data source disabled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /api/me/data-sources/{dataSourceId}/columns:
+    parameters:
+      - name: dataSourceId
+        in: path
+        required: true
+        schema: {type: integer, format: int64}
+    get:
+      operationId: getMeDataSourcesColumns
+      tags: [Me]
+      summary: List columns of one authorized table
+      description: Table identity is resolved with PhysicalTableResolver against the current grant. The current grant and data source must both have allowTableInfo=true; SELECT or INSERT alone never implies table-info.
+      security:
+        - userBearer: []
+      parameters:
+        - name: catalog
+          in: query
+          schema: {type: string}
+        - name: schema
+          in: query
+          schema: {type: string}
+        - name: table
+          in: query
+          required: true
+          schema: {type: string}
+      responses:
+        '200':
+          description: Columns of the authorized table
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ColumnListResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          description: Data source disabled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /api/me/tokens/page:
+    get:
+      operationId: getMeTokensPage
+      tags: [Me]
+      summary: Paged tokens owned by the current USER
+      description: SQL-scoped to the authenticated USER; other owners, archived rows and owner query filters are never accepted. Default status is active.
+      security:
+        - userBearer: []
+      parameters:
+        - name: status
+          in: query
+          schema: {type: string, enum: [active, revoked, all], default: active}
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/Sort'
+        - $ref: '#/components/parameters/Direction'
+        - name: name
+          in: query
+          schema: {type: string}
+        - name: dataSourceId
+          in: query
+          schema: {type: integer, format: int64}
+      responses:
+        '200':
+          description: Paged owned tokens
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/PageResponse'
+                  - type: object
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/ApiTokenResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/me/tokens:
+    post:
+      operationId: postMeTokens
+      tags: [Me]
+      summary: Create a USER-owned machine token
+      description: Owner, grant, grant version and inputPluginCode=json are server-set. The token must stay within the current grant and data source capabilities and must have at least one capability (CRUD operation or allowTableInfo).
+      security:
+        - userBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UserTokenCreateRequest'
+      responses:
+        '200':
+          description: Created token and one-time plaintext value
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiTokenSecretResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          description: Data source disabled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /api/me/tokens/{id}:
+    parameters:
+      - $ref: '#/components/parameters/TokenId'
+    get:
+      operationId: getMeTokensById
+      tags: [Me]
+      summary: Get one owned token
+      security:
+        - userBearer: []
+      responses:
+        '200':
+          description: Owned token metadata; no plaintext or hash
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiTokenResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      operationId: putMeTokensById
+      tags: [Me]
+      summary: Patch one owned token's mutable configuration
+      description: Name/tables/operations/allowTableInfo/enabled omitted or null preserve; expiresAt omitted or null clears. Owner, grant, dataSource and input plugin are server-controlled and rejected if sent. Current grant/version and data source limits are rechecked.
+      security:
+        - userBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UserTokenUpdateRequest'
+      responses:
+        '200':
+          description: Updated token metadata
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiTokenResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          description: Data source disabled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /api/me/tokens/{id}/rotate:
+    parameters:
+      - $ref: '#/components/parameters/TokenId'
+    post:
+      operationId: postMeTokensByIdRotate
+      tags: [Me]
+      summary: Rotate one owned token
+      description: Atomically inserts a replacement and revokes the old token. Rechecks current user, grant, current pointer/version, data source and capabilities; does not renew expiresAt or expand permissions.
+      security:
+        - userBearer: []
+      responses:
+        '200':
+          description: Replacement token and one-time plaintext value
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiTokenSecretResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          description: Data source disabled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /api/me/tokens/{id}/revoke:
+    parameters:
+      - $ref: '#/components/parameters/TokenId'
+    post:
+      operationId: postMeTokensByIdRevoke
+      tags: [Me]
+      summary: Revoke one owned token
+      description: Requires identity/ownership/state only; a user who already lost the underlying grant can still revoke a token. Revocation is permanent and idempotent.
+      security:
+        - userBearer: []
+      responses:
+        '200':
+          description: Token revoked
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/me/tokens/{id}/delete:
+    parameters:
+      - $ref: '#/components/parameters/TokenId'
+    post:
+      operationId: postMeTokensByIdDelete
+      tags: [Me]
+      summary: Soft-delete one owned revoked token
+      description: The token must already be revoked. History, call logs and audit rows are retained.
+      security:
+        - userBearer: []
+      responses:
+        '200':
+          description: Token archived
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/me/tokens/delete:
+    post:
+      operationId: postMeTokensDelete
+      tags: [Me]
+      summary: Atomically soft-delete up to 100 owned revoked tokens
+      description: IDs are locked in ascending order. Any missing, archived or other-user ID returns 404 and rolls back the whole batch; any non-revoked ID returns 409 and rolls back the whole batch.
+      security:
+        - userBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UserTokenDeleteRequest'
+      responses:
+        '200':
+          description: Tokens archived atomically
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
 components:
   securitySchemes:
     adminBearer:
       type: http
       scheme: bearer
       bearerFormat: JWT
-      description: Administrator/user access token issued by /api/auth/login or /api/auth/refresh. Machine tokens are not accepted here.
+      description: Administrator access token issued by /api/auth/login or /api/auth/refresh. Machine tokens are not accepted here.
+    userBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: USER access token issued by /api/auth/login or /api/auth/refresh. ADMIN tokens, machine tokens and first-login mustChange sessions are rejected by /api/me/**.
     refreshCookie:
       type: apiKey
       in: cookie
@@ -2728,9 +3096,13 @@ components:
             $ref: '#/components/schemas/TableIdentity'
         allowedOperations:
           type: array
-          minItems: 1
+          description: CRUD operations; may be empty only when allowTableInfo=true.
           items:
             $ref: '#/components/schemas/DataOperation'
+        allowTableInfo:
+          type: boolean
+          default: false
+          description: Independent table-structure permission; not implied by SELECT.
         enabled:
           type: boolean
         expiresAt:
@@ -2794,6 +3166,37 @@ components:
         updatedAt:
           type: string
           format: date-time
+        ownerType:
+          type: string
+          enum: [ADMIN, USER]
+        ownerUserId:
+          type: string
+          nullable: true
+        ownerUsername:
+          type: string
+          nullable: true
+        grantId:
+          type: string
+          nullable: true
+        grantVersion:
+          type: integer
+          format: int64
+          nullable: true
+        allowTableInfo:
+          type: boolean
+        effectiveAllowedTables:
+          type: array
+          description: Display-only current effective table intersection; empty when the token, owner, grant or data source is not active. Runtime enforcement is Step 4.
+          items:
+            $ref: '#/components/schemas/TableIdentity'
+        effectiveAllowedOperations:
+          type: array
+          description: Display-only current effective CRUD intersection; empty when the token, owner, grant or data source is not active.
+          items:
+            $ref: '#/components/schemas/DataOperation'
+        effectiveAllowTableInfo:
+          type: boolean
+          description: Display-only current effective table-info capability.
 
     ApiTokenSecretResponse:
       type: object
@@ -2804,6 +3207,124 @@ components:
           description: Plaintext token, returned only on create or rotate.
         tokenInfo:
           $ref: '#/components/schemas/ApiTokenResponse'
+
+    UserTokenCreateRequest:
+      type: object
+      description: Owner, grant, grant version and inputPluginCode are server-set. Unknown fields, including inputPluginCode/ownerType/ownerUserId/grantId/grantVersion, are rejected with 400.
+      required: [name, dataSourceId, allowedTables]
+      properties:
+        name:
+          type: string
+          maxLength: 128
+        dataSourceId:
+          type: integer
+          format: int64
+        allowedTables:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/TableIdentity'
+        allowedOperations:
+          type: array
+          description: May be empty only when allowTableInfo=true.
+          items:
+            $ref: '#/components/schemas/DataOperation'
+        allowTableInfo:
+          type: boolean
+          default: false
+        enabled:
+          type: boolean
+          default: true
+        expiresAt:
+          type: string
+          format: date-time
+          nullable: true
+
+    UserTokenUpdateRequest:
+      type: object
+      description: Patch semantics; unknown fields including dataSourceId/inputPluginCode/owner fields are rejected. name/allowedTables/allowedOperations/allowTableInfo/enabled null or omitted preserve; expiresAt null or omitted clears.
+      properties:
+        name:
+          type: string
+          maxLength: 128
+        allowedTables:
+          type: array
+          items:
+            $ref: '#/components/schemas/TableIdentity'
+        allowedOperations:
+          type: array
+          items:
+            $ref: '#/components/schemas/DataOperation'
+        allowTableInfo:
+          type: boolean
+        enabled:
+          type: boolean
+        expiresAt:
+          type: string
+          format: date-time
+          nullable: true
+
+    UserTokenDeleteRequest:
+      type: object
+      required: [ids]
+      properties:
+        ids:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items: {type: integer, format: int64, minimum: 1}
+
+    UserDataSourceListResponse:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/UserDataSourceResponse'
+
+    UserDataSourceResponse:
+      type: object
+      required:
+        - dataSourceId
+        - dataSourceName
+        - dataSourceEnabled
+        - grantId
+        - grantVersion
+        - allowedTables
+        - allowedOperations
+        - allowTableInfo
+        - effectiveAllowedOperations
+        - effectiveAllowTableInfo
+      properties:
+        dataSourceId:
+          type: string
+        dataSourceName:
+          type: string
+        dataSourceEnabled:
+          type: boolean
+          description: True for every returned row because disabled data sources are excluded.
+        grantId:
+          type: string
+        grantVersion:
+          type: integer
+          format: int64
+        allowedTables:
+          type: array
+          items:
+            $ref: '#/components/schemas/TableIdentity'
+        allowedOperations:
+          type: array
+          items:
+            $ref: '#/components/schemas/DataOperation'
+        allowTableInfo:
+          type: boolean
+        effectiveAllowedOperations:
+          type: array
+          items:
+            $ref: '#/components/schemas/DataOperation'
+        effectiveAllowTableInfo:
+          type: boolean
 
     InputPluginDescriptor:
       type: object

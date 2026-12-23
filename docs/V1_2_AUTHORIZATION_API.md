@@ -256,10 +256,10 @@ POST /api/admin/data-source-grants/{grantId}/revoke
 - 列表/详情/分页响应增加：`ownerType`、`ownerUserId`、`ownerUsername`、`grantId`、`grantVersion`、`allowTableInfo`、`effectiveAllowTableInfo`、`effectiveAllowedTables`、`effectiveAllowedOperations`。
 - `/api/admin/tokens/page` 增加查询参数：`ownerType=ADMIN|USER`、`ownerUserId`。
 - 列表/详情仍返回 `owner` 字段；不返回 Owner 的密码或 JDBC 配置。
-- `POST /api/admin/tokens` 只能创建 `ownerType=ADMIN`；不接受、也不解析请求中的归属类型/归属用户/授权字段。管理员 Token 的 CRUD 操作/table-info 超出数据源当前上限时返回 400 `VALIDATION_ERROR`；至少一项能力；`allowTableInfo` 默认 false。
+- `POST /api/admin/tokens` 只能创建 `ownerType=ADMIN`；请求中的归属类型/归属用户/授权字段按未知字段返回 400。管理员 Token 的 CRUD 操作/table-info 超出数据源当前上限时返回 400 `VALIDATION_ERROR`；至少一项能力；`allowTableInfo` 默认 false。
 - `PUT /api/admin/tokens/{id}`：
-  - ADMIN Token 保持 V1.1 配置编辑能力（可改数据源/表/操作等），但 CRUD 操作/table-info 必须属于数据源当前上限，且至少一项能力。
-  - USER Token 只能修改名称、允许表、允许 CRUD 操作、`allowTableInfo`、启用状态、过期时间；`dataSourceId`、`ownerType`、`ownerUserId`、`grantId`、`grantVersion`、输入插件不可改。超出当前授权/数据源上限返回 403 `FORBIDDEN`。
+  - ADMIN Token 保持 V1.1 配置编辑能力（可改数据源/表/操作等），但 CRUD 操作/table-info 必须属于数据源当前上限，且至少一项能力；`allowTableInfo` 省略/null 仍按 V1.1 的 false 处理（ADMIN Token 不是补丁语义）。
+  - USER Token 只能修改名称、允许表、允许 CRUD 操作、`allowTableInfo`、启用状态、过期时间；`dataSourceId`、`ownerType`、`ownerUserId`、`grantId`、`grantVersion`、输入插件不可改。USER Token 的名称/表/操作/`allowTableInfo`/`enabled` 省略或 null 保留，`expiresAt` 省略或 null 清除（与 4.7 使用同一补丁语义）；`dataSourceId`/`inputPluginCode` 可省略、null 或传当前值，传其他值 403 `FORBIDDEN`。超出当前授权/数据源上限返回 403 `FORBIDDEN`。
 - `POST /api/admin/tokens/{id}/rotate`：
   - ADMIN Token：保持 V1.1 轮换。
   - USER Token：按归属用户/授权重新校验；新 Token 继承用户、授权、输入插件（`json`）、CRUD 操作和 `allowTableInfo` 当前有效配置；旧 Token 撤销。不能用管理端把用户 Token 变成 ADMIN Token。
@@ -304,7 +304,8 @@ GET /api/me/data-sources
 - 不返回 `jdbcUrl`、`username`、密码、驱动、连接池、文件路径、内部 SQL 或其他连接信息。
 - 无授权返回空 `items`，不返回 403；创建 Token 时才会因无授权失败。
 - 已撤销授权不出现在 USER 列表；历史只在 ADMIN 授权页查看。
-- 数据源停用时仍显示该授权但 `dataSourceEnabled=false`；不能创建 Token。
+- 仅返回用户启用、授权未撤销、当前指针且数据源启用的有效授权；数据源停用时该授权不出现在 USER 列表（`dataSourceEnabled` 因此恒为 true），启用后恢复显示。数据源停用不撤销已有用户 Token；不能创建/编辑/轮换 Token。
+- 用户停用由 `/api/me/**` 的会话拦截器返回 401，不返回任何数据源条目。
 
 ### 4.2 授权表
 
@@ -326,6 +327,7 @@ GET /api/me/data-sources/{dataSourceId}/columns?catalog=&schema=&table=
 - `table` 必填；请求表必须解析到当前授权表中的真实物理对象。
 - 响应沿用 `ColumnListResponse`；只返回该授权表的列；不能通过 query 换表、换 schema 或大小写绕过。
 - 无授权/表不在授权：403 `FORBIDDEN`（不返回其他表列）；数据源停用 422。
+- **授权列必须同时具备当前有效授权的 `allowTableInfo=true` 和数据源当前 `allowTableInfo=true`；table-info 是独立能力，不从 SELECT 推导。仅 INSERT 或没有任何 table-info 的授权调用本接口返回 403 `FORBIDDEN`。**（本句为 Step 3 补齐，Step 1 原文未明确。）
 - 响应不含连接信息、JDBC 类型之外的管理配置。
 
 ### 4.4 我的 Token 列表
@@ -372,7 +374,7 @@ POST /api/me/tokens
 }
 ```
 
-- `inputPluginCode` 在 USER 侧固定 `json`；可省略；传入非 `json` 返回 400 `PLUGIN_NOT_FOUND`/`PLUGIN_OPERATION_UNSUPPORTED` 的现有错误语义。
+- `inputPluginCode` 在 USER 侧不是请求字段：服务端始终保存 `json`，请求中出现该字段按未知字段返回 400 `VALIDATION_ERROR`（Step 3 收紧；不要求客户端传 `json`，也不能传非 `json`）。
 - `allowedOperations` 可为空，但必须至少有一项能力：CRUD 操作集合非空或 `allowTableInfo=true`；只有 table-info 的 Token 可以创建。table-info 不从 SELECT 推导。
 - 归属用户从会话取得；请求中的 `ownerType`/`ownerUserId`/`grantId`/`grantVersion` 一律拒绝为 400 `VALIDATION_ERROR`（如字段通过未知字段校验）。
 - 数据源必须属于当前用户当前有效授权；表必须在授权表内；CRUD 操作和 `allowTableInfo` 必须在授权操作/能力和数据源上限内；无授权返回 403 `FORBIDDEN`；授权撤销/不存在返回 403；表/操作/tableInfo 越界返回 403。
@@ -401,10 +403,17 @@ PUT /api/me/tokens/{id}
 }
 ```
 
-- 不能改 `dataSourceId`、`ownerType`、`ownerUserId`、`grantId`、`grantVersion`、`inputPluginCode`；请求出现这些字段返回 400（或忽略前先拒绝，最终实现必须明确且不能静默修改）。
+- 不能改 `dataSourceId`、`ownerType`、`ownerUserId`、`grantId`、`grantVersion`、`inputPluginCode`；请求出现这些字段返回 400（最终实现拒绝，不能静默修改或忽略）。
+- 字段补丁语义（Step 3 明确）：
+  - `name`：省略或 `null` 保留原值；非空字符串更新。
+  - `allowedTables`：省略或 `null` 保留原表集合；显式 `[]` 返回 400（Token 至少需要一张表）。
+  - `allowedOperations`：省略或 `null` 保留原 CRUD 集合；显式 `[]` 清空；清空后若 `allowTableInfo` 仍为 false，最终返回 400。数组中的 `null` 非法。
+  - `allowTableInfo`：省略或 `null` 保留原值；显式 `false` 关闭；显式 `true` 需要授权和数据源当前都允许。
+  - `enabled`：省略或 `null` 保留原值。
+  - `expiresAt`：沿用 V1.1 Token 编辑语义，省略或 `null` 清除过期时间（不保留），非空值必须是未来时间。
 - CRUD 操作/table-info 必须仍属于当前授权和数据源上限；至少一项能力；历史 Token 不会默认开启 table-info。
 - 只能编辑自己未归档的 Token；他人/不存在/已归档 404 `NOT_FOUND`；已撤销 Token 409 `TOKEN_REVOKED`。
-- 表/操作必须在当前授权及数据源上限内；授权必须仍是当前有效且版本匹配；失败 403/409，不能部分保存。
+- 表/操作必须在当前授权及数据源上限内；授权必须仍是当前有效且版本匹配；失败 403/409，不能部分保存。授权版本变化/当前指针变化返回 409 `TOKEN_CONFIG_CHANGED`。
 - 编辑 Token 不改变 Token 的归属或授权；若要换数据源/授权，必须先撤销/删除旧 Token 再创建。
 - 成功后同事务写 `TOKEN_UPDATE` 审计；响应不含明文。
 
