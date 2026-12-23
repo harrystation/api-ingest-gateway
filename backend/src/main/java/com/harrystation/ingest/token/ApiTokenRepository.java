@@ -58,7 +58,7 @@ public class ApiTokenRepository {
     }
 
     public List<ApiTokenRecord> findAll() {
-        return jdbcTemplate.query(SELECT_COLUMNS + " ORDER BY id DESC", ROW_MAPPER);
+        return jdbcTemplate.query(SELECT_COLUMNS + " WHERE id NOT IN (SELECT token_id FROM api_token_archive) ORDER BY id DESC", ROW_MAPPER);
     }
 
     public PageResponse<ApiTokenRecord> page(
@@ -71,6 +71,15 @@ public class ApiTokenRepository {
         Boolean enabled,
         Boolean revoked
     ) {
+        return page(page, pageSize, sort, direction, name, dataSourceId, enabled, revoked, null);
+    }
+
+    public PageResponse<ApiTokenRecord> page(int page, int pageSize, String sort, String direction,
+        String name, Long dataSourceId, Boolean enabled, Boolean revoked, String status) {
+        if (status != null && !java.util.Set.of("active", "revoked", "all").contains(status)) {
+            throw new com.harrystation.ingest.common.ApiException(org.springframework.http.HttpStatus.BAD_REQUEST,
+                "VALIDATION_ERROR", "未知Token状态筛选");
+        }
         PageParams params = PageParams.of(
             page,
             pageSize,
@@ -79,7 +88,9 @@ public class ApiTokenRepository {
             SORT_COLUMNS.keySet(),
             "id",
             "desc");
-        StringBuilder where = new StringBuilder(" WHERE 1=1");
+        StringBuilder where = new StringBuilder(" WHERE id NOT IN (SELECT token_id FROM api_token_archive)");
+        if ("active".equals(status)) where.append(" AND enabled = TRUE AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > CURRENT_TIMESTAMP)");
+        if ("revoked".equals(status)) where.append(" AND revoked_at IS NOT NULL");
         List<Object> args = new ArrayList<>();
         if (name != null && !name.isBlank()) {
             where.append(" AND name LIKE ?");
@@ -119,13 +130,13 @@ public class ApiTokenRepository {
     }
 
     public Optional<ApiTokenRecord> findById(long id) {
-        return jdbcTemplate.query(SELECT_COLUMNS + " WHERE id = ?", ROW_MAPPER, id)
+        return jdbcTemplate.query(SELECT_COLUMNS + " WHERE id = ? AND id NOT IN (SELECT token_id FROM api_token_archive)", ROW_MAPPER, id)
             .stream()
             .findFirst();
     }
 
     public Optional<ApiTokenRecord> findByIdForUpdate(long id) {
-        return jdbcTemplate.query(SELECT_COLUMNS + " WHERE id = ? FOR UPDATE", ROW_MAPPER, id)
+        return jdbcTemplate.query(SELECT_COLUMNS + " WHERE id = ? AND id NOT IN (SELECT token_id FROM api_token_archive) FOR UPDATE", ROW_MAPPER, id)
             .stream()
             .findFirst();
     }
@@ -166,7 +177,7 @@ public class ApiTokenRepository {
         return jdbcTemplate.update(
             "UPDATE api_token SET name = ?, data_source_id = ?, input_plugin_code = ?, "
                 + "allowed_tables_json = ?, allowed_operations_json = ?, enabled = ?, expires_at = ?, "
-                + "updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                + "updated_at = CURRENT_TIMESTAMP WHERE id = ? AND id NOT IN (SELECT token_id FROM api_token_archive)",
             record.name(),
             record.dataSourceId(),
             record.inputPluginCode(),
@@ -182,6 +193,15 @@ public class ApiTokenRepository {
             "UPDATE api_token SET revoked_at = CURRENT_TIMESTAMP, enabled = FALSE, "
                 + "updated_at = CURRENT_TIMESTAMP WHERE id = ? AND revoked_at IS NULL",
             id);
+    }
+
+    public void archive(long id) {
+        try {
+            jdbcTemplate.update("INSERT INTO api_token_archive(token_id) VALUES (?)", id);
+        } catch (org.springframework.dao.DuplicateKeyException ex) {
+            throw new com.harrystation.ingest.common.ApiException(org.springframework.http.HttpStatus.CONFLICT,
+                "TOKEN_ALREADY_DELETED", "Token已被其他操作删除");
+        }
     }
 
     private static Instant toInstant(Timestamp timestamp) {

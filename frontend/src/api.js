@@ -329,6 +329,10 @@ export const api = {
     return data
   },
 
+  async deleteTokens(ids) {
+    const { data } = await client.post('/api/admin/tokens/delete', { ids })
+    return data
+  },
   async revokeToken(id) {
     const { data } = await client.delete(`/api/admin/tokens/${id}`)
     return data

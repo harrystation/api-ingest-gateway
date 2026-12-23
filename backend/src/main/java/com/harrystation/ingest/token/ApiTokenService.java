@@ -73,8 +73,13 @@ public class ApiTokenService {
         Boolean enabled,
         Boolean revoked
     ) {
+        return page(page, pageSize, sort, direction, name, dataSourceId, enabled, revoked, null);
+    }
+
+    public PageResponse<ApiTokenResponse> page(int page, int pageSize, String sort, String direction,
+        String name, Long dataSourceId, Boolean enabled, Boolean revoked, String filterStatus) {
         PageResponse<ApiTokenRecord> result = repository.page(
-            page, pageSize, sort, direction, name, dataSourceId, enabled, revoked);
+            page, pageSize, sort, direction, name, dataSourceId, enabled, revoked, filterStatus);
         return PageResponse.of(
             result.items().stream().map(this::toResponse).toList(),
             result.total(),
@@ -149,6 +154,22 @@ public class ApiTokenService {
                 "name=" + response.name() + ", prefix=" + response.tokenPrefix()
                     + ", enabled=" + response.enabled());
             return response;
+        });
+    }
+
+    public void archive(List<Long> ids) {
+        if (ids == null || ids.isEmpty() || ids.size() > 100 || ids.stream().anyMatch(id -> id == null || id <= 0)) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "请选择1至100个已撤销Token");
+        }
+        List<Long> ordered = ids.stream().distinct().sorted().toList();
+        transactionTemplate.executeWithoutResult(status -> {
+            for (long id : ordered) {
+                ApiTokenRecord token = repository.findByIdForUpdate(id)
+                    .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "NOT_FOUND", "Token 不存在"));
+                if (!token.revoked()) throw new ApiException(HttpStatus.CONFLICT, "TOKEN_NOT_REVOKED", "请先撤销Token再删除");
+                repository.archive(id);
+                auditService.recordSuccess("TOKEN_DELETE", "api_token", Long.toString(id), "revoked token removed from list; history retained");
+            }
         });
     }
 

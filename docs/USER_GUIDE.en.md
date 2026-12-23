@@ -72,3 +72,13 @@ These examples send100 rows per request sequentially, stop on error, and never r
 Success HTTP200 contains code="OK", message, traceId, requestId and data. INSERT data has operation, table, inputRows, affectedRows (nullable when unreliable), affectedRowsReliable and transactional. UPDATE/DELETE omit inputRows; zero affected rows may still succeed. SELECT has operation/table/rows/returnedRows/truncated.
 
 Errors contain code/message/traceId and optional requestId/sqlState/vendorCode/details; absent values are omitted. Typical HTTP statuses:400 validation;401 authentication;403 authorization;409 constraint/deadlock/config conflict;413 body limit;415 media type;422 unsupported capability/transaction/batch;429 admission/queue rejection with Retry-After;503 unavailable/draining/uncertain commit;504 lock/execution timeout;500/502 internal/target failure. Never interpret timeout as proof of rollback. See the Chinese guide and OpenAPI for JSON examples and exact schemas.
+
+## v1.1.0 Token list maintenance
+
+The UI defaults to active tokens (enabled, unrevoked and unexpired); choose Revoked or All to inspect other states. The paginated API retains enabled/revoked parameters; the UI uses one state selector. Revoke first, then Delete; batch deletion accepts at most100 selected revoked tokens. The confirmation explains that call/audit history is retained. There is no automatic30-day cleanup, restore action or Keep button.
+
+Deletion is a soft-delete marker in new schema V6 table api_token_archive. Original token records and historical references remain, including data-source deletion restrictions. Marker and success audit commit in one transaction; sorted row locks coordinate concurrent deletion. A missing or non-revoked item rolls back the entire batch. Deleted tokens disappear from lists and admin detail/update/rotate; revoked credentials remain unusable.
+
+New ADMIN routes: POST /api/admin/tokens/{id}/delete and POST /api/admin/tokens/delete with {"ids":[1,2]}. Legacy DELETE /api/admin/tokens/{id} still revokes. The paginated endpoint accepts status=active/revoked/all; omitted status retains API compatibility while the UI defaults to active. Deleted entries stay hidden even under All.
+
+Back up metadata/drivers before upgrade; Flyway applies V6 automatically. Preserve v1.0.0; do not run an older migration set against V6 without a verified rollback plan.

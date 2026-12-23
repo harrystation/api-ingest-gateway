@@ -61,8 +61,8 @@ public class MySqlMigrationVerifier {
             .locations(MIGRATIONS)
             .load();
         MigrateResult first = flyway.migrate();
-        require(first.migrationsExecuted == 5, "empty schema should execute V1 through V5");
-        require("5".equals(flyway.info().current().getVersion().getVersion()), "empty schema should be at V5");
+        require(first.migrationsExecuted == 6, "empty schema should execute V1 through V6");
+        require("6".equals(flyway.info().current().getVersion().getVersion()), "empty schema should be at V6");
 
         try (Connection connection = DriverManager.getConnection(url, user, password)) {
             require(oneInt(connection, "SELECT COUNT(*) FROM jdbc_driver WHERE builtin = TRUE") == 3, "builtin drivers");
@@ -123,12 +123,19 @@ public class MySqlMigrationVerifier {
                     + "VALUES ('legacy-empty-tables', ?, ?, 'prefix2', NULL, FALSE)",
                 starrocksId, keyHash2);
 
+            MigrateResult beforeV6 = Flyway.configure().dataSource(url, user, password)
+                .locations(MIGRATIONS).target("5").load().migrate();
+            require(beforeV6.migrationsExecuted == 4, "upgrade V1 to V5 first");
+            int tokensBeforeV6 = oneInt(connection, "SELECT COUNT(*) FROM api_token");
             Flyway latest = Flyway.configure()
                 .dataSource(url, user, password)
                 .locations(MIGRATIONS)
                 .load();
             MigrateResult latestResult = latest.migrate();
-            require(latestResult.migrationsExecuted == 4, "upgrade schema should execute V2 through V5");
+            require(latestResult.migrationsExecuted == 1, "V5 to V6 should execute one migration");
+            require(oneInt(connection, "SELECT COUNT(*) FROM api_token") == tokensBeforeV6, "V6 preserves tokens");
+            require(oneInt(connection, "SELECT COUNT(*) FROM api_token_archive") == 0, "V6 does not auto-delete tokens");
+            System.out.println("V5_to_V6=PASS token_rows_preserved=true archive_rows=0");
             require(oneInt(connection,
                 "SELECT COUNT(*) FROM admin_settings_state WHERE id = 1 AND version = 0") == 1,
                 "upgrade settings state seed");
@@ -206,8 +213,8 @@ public class MySqlMigrationVerifier {
 
             MigrateResult repeat = latest.migrate();
             require(repeat.migrationsExecuted == 0, "repeated upgrade migration should be a no-op");
-            require("5".equals(latest.info().current().getVersion().getVersion()), "upgrade schema should be at V5");
-            System.out.println("upgrade_schema migrations=" + v1Result.migrationsExecuted + "+" + latestResult.migrationsExecuted
+            require("6".equals(latest.info().current().getVersion().getVersion()), "upgrade schema should be at V6");
+            System.out.println("upgrade_schema migrations=" + v1Result.migrationsExecuted + "+" + (beforeV6.migrationsExecuted + latestResult.migrationsExecuted)
                 + " repeated_migrations=" + repeat.migrationsExecuted
                 + " password_preserved=true");
         }

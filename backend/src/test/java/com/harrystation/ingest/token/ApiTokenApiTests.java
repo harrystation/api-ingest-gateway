@@ -404,6 +404,88 @@ class ApiTokenApiTests {
             .andExpect(jsonPath("$.expired").value(true));
     }
 
+    @Test
+    void revokedTokenSoftDeletePreservesHistoryAndBatchIsAtomic() throws Exception {
+        long source = createDataSource(true);
+        String name = "archive-" + suffix();
+        var ids = new java.util.ArrayList<Long>();
+        var rawTokens = new java.util.ArrayList<String>();
+        for (int i=0;i<2;i++) {
+            JsonNode created = objectMapper.readTree(mockMvc.perform(post("/api/admin/tokens")
+                .header("Authorization", admin.bearer()).contentType(MediaType.APPLICATION_JSON)
+                .content(json(tokenRequest(name+i, source, List.of(table("CAT","PUB","T_ARCHIVE")), List.of("INSERT")))))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+            ids.add(created.path("tokenInfo").path("id").asLong());
+            rawTokens.add(created.path("token").asText());
+        }
+        mockMvc.perform(post("/api/admin/tokens/delete").contentType(MediaType.APPLICATION_JSON).content(json(Map.of("ids",ids))))
+            .andExpect(status().isUnauthorized());
+        mockMvc.perform(post("/api/admin/tokens/"+ids.get(0)+"/delete").header("Authorization",admin.bearer()))
+            .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("TOKEN_NOT_REVOKED"));
+        mockMvc.perform(delete("/api/admin/tokens/"+ids.get(0)).header("Authorization",admin.bearer())).andExpect(status().isOk());
+        // First row would be archived before the second fails; the whole transaction must roll back.
+        mockMvc.perform(post("/api/admin/tokens/delete").header("Authorization",admin.bearer())
+            .contentType(MediaType.APPLICATION_JSON).content(json(Map.of("ids",ids)))).andExpect(status().isConflict());
+        assertEquals(0, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM api_token_archive WHERE token_id = ?", Integer.class, ids.get(0)));
+        mockMvc.perform(delete("/api/admin/tokens/"+ids.get(1)).header("Authorization",admin.bearer())).andExpect(status().isOk());
+        mockMvc.perform(post("/api/admin/tokens/delete").header("Authorization",admin.bearer())
+            .contentType(MediaType.APPLICATION_JSON).content(json(Map.of("ids",ids)))).andExpect(status().isOk());
+        for(long id:ids) {
+            assertEquals(1, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM api_token WHERE id = ?", Integer.class,id));
+            assertEquals(1, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM api_token_archive WHERE token_id = ?", Integer.class,id));
+            mockMvc.perform(get("/api/admin/tokens/"+id).header("Authorization",admin.bearer())).andExpect(status().isNotFound());
+        }
+        for(String raw:rawTokens) assertThrows(ApiException.class, () -> authenticator.authenticate(raw));
+        mockMvc.perform(get("/api/admin/tokens/page").param("name",name).param("status","all").header("Authorization",admin.bearer()))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.total").value(0));
+        mockMvc.perform(post("/api/admin/tokens/delete").header("Authorization",admin.bearer())
+            .contentType(MediaType.APPLICATION_JSON).content(json(Map.of("ids",List.of())))).andExpect(status().isBadRequest());
+        mockMvc.perform(get("/api/admin/tokens/page").param("status","wrong").header("Authorization",admin.bearer()))
+            .andExpect(status().isBadRequest());
+    }
+    @Test
+    void activeFilterExcludesDisabledAndExpiredTokens() throws Exception {
+        long source = createDataSource(true);
+        String name = "filter-" + suffix();
+        for (int i=0; i<3; i++) {
+            JsonNode created=objectMapper.readTree(mockMvc.perform(post("/api/admin/tokens")
+                .header("Authorization",admin.bearer()).contentType(MediaType.APPLICATION_JSON)
+                .content(json(tokenRequest(name+i,source,List.of(table("CAT","PUB","T_FILTER")),List.of("INSERT")))))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+            long id=created.path("tokenInfo").path("id").asLong();
+            if(i==1) jdbcTemplate.update("UPDATE api_token SET enabled=FALSE WHERE id=?",id);
+            if(i==2) jdbcTemplate.update("UPDATE api_token SET expires_at=? WHERE id=?",Timestamp.from(Instant.now().minusSeconds(60)),id);
+        }
+        mockMvc.perform(get("/api/admin/tokens/page").param("name",name).param("status","active").header("Authorization",admin.bearer()))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.total").value(1));
+        mockMvc.perform(get("/api/admin/tokens/page").param("name",name).param("status","all").header("Authorization",admin.bearer()))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.total").value(3));
+    }
+    @Autowired private ApiTokenService tokenService;
+
+    @Test
+    void concurrentDeleteCannotCreateDuplicateArchiveRows() throws Exception {
+        JsonNode created=objectMapper.readTree(mockMvc.perform(post("/api/admin/tokens")
+            .header("Authorization",admin.bearer()).contentType(MediaType.APPLICATION_JSON)
+            .content(json(tokenRequest("race-"+suffix(),createDataSource(true),List.of(table("CAT","PUB","T_RACE")),List.of("INSERT")))))
+            .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+        long id=created.path("tokenInfo").path("id").asLong();
+        tokenService.revoke(id);
+        var executor=java.util.concurrent.Executors.newFixedThreadPool(2);
+        var gate=new java.util.concurrent.CountDownLatch(1);
+        try {
+            java.util.concurrent.Callable<Integer> action=()->{
+                gate.await();
+                try{tokenService.archive(List.of(id));return 200;}
+                catch(ApiException ex){return ex.getStatus().value();}
+            };
+            var first=executor.submit(action);var second=executor.submit(action);gate.countDown();
+            var results=List.of(first.get(15,java.util.concurrent.TimeUnit.SECONDS),second.get(15,java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals(1,results.stream().filter(code->code==200).count());
+            assertEquals(1,results.stream().filter(code->code==404 || code==409).count());
+            assertEquals(1,jdbcTemplate.queryForObject("SELECT COUNT(*) FROM api_token_archive WHERE token_id=?",Integer.class,id));
+        } finally {executor.shutdownNow();}
+    }
     private long createDataSource(boolean enabled) {
         var h2 = driverRepository.findByCode("h2").orElseThrow();
         return dataSourceRepository.insert(new DataSourceRecord(

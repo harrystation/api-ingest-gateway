@@ -37,9 +37,10 @@ public class ApiTokenController {
         @RequestParam(required = false) String name,
         @RequestParam(required = false) Long dataSourceId,
         @RequestParam(required = false) Boolean enabled,
-        @RequestParam(required = false) Boolean revoked
+        @RequestParam(required = false) Boolean revoked,
+        @RequestParam(required = false) String status
     ) {
-        return service.page(page, pageSize, sort, direction, name, dataSourceId, enabled, revoked);
+        return service.page(page, pageSize, sort, direction, name, dataSourceId, enabled, revoked, status);
     }
 
     @GetMapping("/{id}")
@@ -61,6 +62,20 @@ public class ApiTokenController {
     public Map<String, Object> revoke(@PathVariable long id) {
         service.revoke(id);
         return Map.of("message", "Token 已撤销");
+    }
+
+    public record DeleteRequest(List<Long> ids) {}
+
+    @PostMapping("/delete")
+    public Map<String, Object> deleteMany(@RequestBody DeleteRequest request) {
+        service.archive(request == null ? null : request.ids());
+        return Map.of("message", "Token已从列表移除，历史记录保留");
+    }
+
+    @PostMapping("/{id}/delete")
+    public Map<String, Object> deleteOne(@PathVariable long id) {
+        service.archive(List.of(id));
+        return Map.of("message", "Token已从列表移除，历史记录保留");
     }
 
     @PostMapping("/{id}/rotate")

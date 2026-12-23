@@ -10,3 +10,9 @@
 - Adds Chinese/English user guides, generic workflow HTTP-node setup and legacy-demo migration instructions.
 
 架构V1.1为设计修订号；发布主版本保持V1。Architecture V1.1 is a design revision; release major remains V1.
+
+## v1.1.0
+
+- Token页面默认只显示有效凭据，新增状态筛选及已撤销Token单个/批量软删除。
+- 保留原撤销API和历史记录；删除与审计同事务，批量失败全部回滚；新增V6归档标记表。
+- Active-by-default token UI, state filters and single/batch soft deletion of revoked tokens. Existing revocation API and history retained; transactional audit and atomic batches. Adds schema V6.

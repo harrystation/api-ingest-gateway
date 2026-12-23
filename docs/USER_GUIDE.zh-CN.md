@@ -2,7 +2,7 @@
 
 ## 1. 启动与准备
 
-运行 JDK17，构建时先在 frontend 执行 pnpm install --frozen-lockfile 和 pnpm run build，再在 backend 执行 .\mvnw.cmd -DskipTests package。启动 java -jar backend/target/ai-ingest-gateway-1.0.0.jar。以 backend 为工作目录启动时，JAR路径改成 target/ai-ingest-gateway-1.0.0.jar；保持工作目录和 APP_STORAGE_ROOT 固定，避免换目录后读取另一份开发H2数据库。
+运行 JDK17，构建时先在 frontend 执行 pnpm install --frozen-lockfile 和 pnpm run build，再在 backend 执行 .\mvnw.cmd -DskipTests package。启动 java -jar backend/target/ai-ingest-gateway-1.1.0.jar。以 backend 为工作目录启动时，JAR路径改成 target/ai-ingest-gateway-1.1.0.jar；保持工作目录和 APP_STORAGE_ROOT 固定，避免换目录后读取另一份开发H2数据库。
 
 访问 http://127.0.0.1:3316/ 。生产使用MySQL元数据库、持久化驱动目录、独立APP_CRYPTO_KEY与APP_JWT_SECRET及HTTPS，按 DEPLOYMENT.md 配置。元数据库存网关配置，目标数据库存业务数据，二者职责不同。
 
@@ -146,3 +146,15 @@ UPDATE/DELETE返回operation/table/affectedRows/affectedRowsReliable/transaction
 ```json
 {"code":"TARGET_CONSTRAINT_VIOLATION","message":"目标数据库约束冲突","traceId":"trace-example","requestId":"batch-example","sqlState":"23000","vendorCode":1062}
 ```
+
+## v1.1.0 Token 列表整理
+
+默认显示有效Token（启用、未撤销且未过期），状态可切换为已撤销/全部。分页API仍兼容原enabled/revoked参数，可与status叠加；页面仅保留统一状态筛选。
+
+有效Token先撤销，已撤销Token可点击删除；支持勾选后批量删除（最多100个）。确认提示“从列表移除，历史调用和审计记录仍保留”。删除不可恢复，不会重新启用Token，不自动删除撤销满30天的数据，也不增加保留按钮。
+
+这是软删除：V6新增api_token_archive归档标记，原Token、调用日志及审计关联仍保留。因此历史Token关联的数据源删除限制也保持不变。删除成功审计与标记同事务；批量按ID排序加数据库行锁，任何一项非已撤销/不存在均整批回滚。已删除Token详情/编辑/轮换不可用，认证继续拒绝已撤销凭据。
+
+新增ADMIN接口：POST /api/admin/tokens/{id}/delete；批量POST /api/admin/tokens/delete，body为{"ids":[1,2]}。原DELETE /api/admin/tokens/{id}仍表示撤销，保持兼容。分页增加status=active/revoked/all；省略status保持旧API行为，页面默认active。已删除项在全部和旧数组列表中均不显示。
+
+升级前备份元数据库和驱动目录，首次启动自动执行V6。V1.0.0标签保留，V1.1.0使用schema V6；回退旧程序前须验证迁移版本兼容，按既有回退文档恢复对应备份，不直接让旧Flyway运行在V6上。

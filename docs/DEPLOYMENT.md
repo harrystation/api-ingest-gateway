@@ -1,6 +1,6 @@
 # 部署说明（V1 单实例）
 
-适用版本：Step 8 验收版本；数据库 schema V5；基线代码 `c2123c3`。
+适用版本：v1.1.0；数据库 schema V6。Step 8/V1.0.0 的历史验收使用 V5；本次新增 Token 软删除迁移 V6。
 
 **V1 默认且推荐单实例部署。** 多实例的共享数据库约束、清理互斥、配置缓存和登录失败计数边界见 [STEP8_ACCEPTANCE.md](STEP8_ACCEPTANCE.md) 第十节；不能把“两个进程启动成功”视为多实例部署验收通过。
 
@@ -37,7 +37,7 @@
 ## 3. 元数据库与迁移
 
 1. 创建独立元数据库与账号。Flyway 需要 `CREATE/ALTER/INDEX/DROP` 等迁移权限；运行时可收敛为业务表的 DML 权限，但升级窗口需临时放开 DDL。
-2. 应用以 `spring.flyway.enabled=true` 启动，自动迁移到 V5：V3 增加 `cleanup.schedule`，V4 增加 `admin_settings_state`，V5 增加六个查询索引。
+2. 应用以 `spring.flyway.enabled=true` 启动，自动迁移到 V6：V3 增加 `cleanup.schedule`，V4 增加 `admin_settings_state`，V5 增加六个查询索引，V6 增加 api_token_archive 软删除标记表。
 3. 真实 MySQL 迁移已分别验证空库 V1→V5、带旧用户/数据源/API Key 数据从 V1 升级、重复启动无重复迁移、旧密码哈希保留。脚本：`scripts/verify-mysql-migration.ps1`。
 4. 不要在已有生产 schema 上手改 `flyway_schema_history`。升级前先做可恢复备份。
 5. schema V4/V5 是新增表/索引，但**应用代码不支持自动 down migration**；回退见 [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md)。
@@ -46,7 +46,7 @@
 
 ```powershell
 # 示例；生产应由服务管理器注入密钥并启动
-java -jar ai-ingest-gateway-1.0.0.jar
+java -jar ai-ingest-gateway-1.1.0.jar
 ```
 
 - 本地启动后的管理端入口：`http://127.0.0.1:3316/`。

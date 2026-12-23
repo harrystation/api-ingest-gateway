@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: API Data Gateway API
-  version: 1.0.0
+  version: 1.1.0
   license:
     name: Internal proprietary use only
     url: https://github.com/harrystation/ai-ingest-gateway
@@ -1593,10 +1593,14 @@ paths:
       operationId: getAdminTokensPage
       tags: [Tokens]
       summary: Paged machine tokens
-      description: SQL-paginated tokens. Filters are name, dataSourceId, enabled and revoked. Accepted sort keys are id, name, createdAt, updatedAt. Default sort is id desc. Raw token secrets are never returned by this query.
+      description: SQL-paginated tokens. Filters include status=active/revoked/all, name, dataSourceId, enabled and revoked. Soft-deleted entries are always hidden; omitted status preserves compatibility. Accepted sort keys are id, name, createdAt, updatedAt. Default sort is id desc. Raw token secrets are never returned by this query.
       security:
         - adminBearer: []
       parameters:
+        - name: status
+          in: query
+          schema: {type: string, enum: [active, revoked, all]}
+
         - $ref: '#/components/parameters/Page'
         - $ref: '#/components/parameters/PageSize'
         - $ref: '#/components/parameters/Sort'
@@ -1761,6 +1765,51 @@ paths:
         '403':
           $ref: '#/components/responses/Forbidden'
 
+  /api/admin/tokens/{id}/delete:
+    post:
+      operationId: deleteRevokedToken
+      tags: [Tokens]
+      security:
+        - adminBearer: []
+      summary: Remove a revoked token from lists, retaining history
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: {type: integer, format: int64}
+      responses:
+        '200': {description: Token archived; original token and audit retained}
+        '401': {description: Authentication required}
+        '403': {description: ADMIN required}
+        '404': {description: Missing or already deleted}
+        '409': {description: TOKEN_NOT_REVOKED}
+  /api/admin/tokens/delete:
+    post:
+      operationId: deleteRevokedTokens
+      tags: [Tokens]
+      security:
+        - adminBearer: []
+      summary: Atomically remove up to 100 revoked tokens from lists
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ids]
+              properties:
+                ids:
+                  type: array
+                  minItems: 1
+                  maxItems: 100
+                  items: {type: integer, format: int64, minimum: 1}
+      responses:
+        '200': {description: Tokens archived atomically; history retained}
+        '400': {description: Empty or oversized batch or invalid IDs}
+        '401': {description: Authentication required}
+        '403': {description: ADMIN required}
+        '404': {description: Missing or already deleted; whole batch rolled back}
+        '409': {description: TOKEN_NOT_REVOKED; whole batch rolled back}
 components:
   securitySchemes:
     adminBearer:

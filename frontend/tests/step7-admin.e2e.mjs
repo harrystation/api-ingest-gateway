@@ -253,6 +253,9 @@ try {
   // Token: create with all operations, one-time display, INSERT, rotate,
   // old-token rejection, CRUD with the rotated token, then revoke.
   await navigate('访问 Token', '访问 Token')
+  await page.locator('.el-form-item').filter({ hasText: '状态' }).locator('.el-select').click()
+  await page.locator('.el-select-dropdown__item').filter({ hasText: /^全部$/ }).click()
+  await page.getByRole('button', { name: '查询', exact: true }).click()
   await page.getByRole('button', { name: '创建 Token' }).click()
   const tokenDialog = dialogWithText('创建 Token')
   await field(tokenDialog, '名称').fill(tokenName)
@@ -375,6 +378,14 @@ try {
   await confirmMessageBox()
   await tokenRow.getByText('已撤销').waitFor()
   await shot('11-token-list.png')
+  await tokenRow.getByRole('button', { name: '删除', exact: true }).click()
+  await confirmMessageBox()
+  await page.waitForFunction(name => [...document.querySelectorAll('.el-table__row')].filter(row => row.textContent.includes(name)).length === 1, tokenName)
+  await tokenRow.locator('.el-checkbox').click()
+  await page.getByRole('button', { name: '批量删除已撤销Token', exact: true }).click()
+  await confirmMessageBox()
+  await page.waitForFunction(name => ![...document.querySelectorAll('.el-table__row')].some(row => row.textContent.includes(name)), tokenName)
+  await shot('11b-token-deleted.png')
 
   // Settings: invalid value is an error; dynamic save; restart-required hint.
   await navigate('设置中心', '设置中心')

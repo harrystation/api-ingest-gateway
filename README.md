@@ -1,4 +1,4 @@
-# API 数据网关 / API Data Gateway — V1
+# API 数据网关 / API Data Gateway — V1.1
 
 [中文使用说明](docs/USER_GUIDE.zh-CN.md) | [English guide](docs/USER_GUIDE.en.md) | [部署](docs/DEPLOYMENT.md) | [OpenAPI](docs/openapi.yaml) | [验收报告](docs/FINAL_VERIFICATION_REPORT.md)
 
@@ -10,7 +10,7 @@ V1 按单实例维护。管理后台包含账号、驱动、数据源、Token、
 
 首次空库默认管理员 admin/admin，必须改密；已有数据库密码不会被默认值覆盖。生产须设置独立密钥、初始密码及 HTTPS，参见部署文档。普通 USER 不能自行创建机器 Token；V1 由 ADMIN 管理授权。
 
-版本主线为 V1，发布标签使用 v1.x.y；版本记录见 [CHANGELOG.md](CHANGELOG.md)。架构文档中的 V1.1 表示架构修订号，不是发布主版本 V2。
+当前发布 v1.1.0，版本主线为 V1，发布标签使用 v1.x.y；版本记录见 [CHANGELOG.md](CHANGELOG.md)。架构文档中的 V1.1 表示架构修订号，不是发布主版本 V2。
 
 ## English
 

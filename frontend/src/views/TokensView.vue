@@ -7,6 +7,13 @@
 
     <el-card shadow="never" class="filter-card">
       <el-form :inline="true" :model="filters">
+        <el-form-item label="状态">
+          <el-select v-model="filters.status" style="width:140px">
+            <el-option label="有效Token" value="active" />
+            <el-option label="已撤销" value="revoked" />
+            <el-option label="全部" value="all" />
+          </el-select>
+        </el-form-item>
         <el-form-item label="名称">
           <el-input v-model="filters.name" clearable placeholder="包含匹配" style="width: 160px" />
         </el-form-item>
@@ -20,18 +27,6 @@
             />
           </el-select>
         </el-form-item>
-        <el-form-item label="启用">
-          <el-select v-model="filters.enabled" clearable placeholder="全部" style="width: 110px">
-            <el-option label="启用" :value="true" />
-            <el-option label="停用" :value="false" />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="撤销">
-          <el-select v-model="filters.revoked" clearable placeholder="全部" style="width: 110px">
-            <el-option label="已撤销" :value="true" />
-            <el-option label="未撤销" :value="false" />
-          </el-select>
-        </el-form-item>
         <el-form-item>
           <el-button type="primary" @click="load(1)">查询</el-button>
           <el-button @click="resetFilter">重置</el-button>
@@ -40,7 +35,9 @@
     </el-card>
 
     <el-card shadow="never">
-      <el-table :data="items" v-loading="loading" stripe border>
+      <div class="token-table-toolbar"><el-button type="danger" :disabled="!selectedIds.length || deleting" :loading="deleting" @click="removeTokens(selectedIds)">批量删除已撤销Token</el-button></div>
+      <el-table :data="items" v-loading="loading" stripe border row-key="id" @selection-change="rows => selectedIds = rows.map(row => row.id)">
+        <el-table-column type="selection" width="45" :selectable="row => row.revoked" />
         <el-table-column prop="name" label="名称" min-width="140" />
         <el-table-column prop="tokenPrefix" label="前缀" width="120" />
         <el-table-column label="数据源" min-width="140">
@@ -72,11 +69,12 @@
         <el-table-column label="到期时间" width="160">
           <template #default="{ row }">{{ formatTime(row.expiresAt) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="180" fixed="right">
+        <el-table-column label="操作" width="240" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" :disabled="row.revoked" @click="openEdit(row)">编辑</el-button>
             <el-button link type="primary" :disabled="row.revoked || row.expired" @click="rotate(row)">轮换</el-button>
-            <el-button link type="danger" :disabled="row.revoked" @click="revoke(row)">撤销</el-button>
+            <el-button v-if="!row.revoked" link type="danger" @click="revoke(row)">撤销</el-button>
+            <el-button v-else link type="danger" :disabled="deleting" @click="removeTokens([row.id])">删除</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -149,9 +147,6 @@
             </el-checkbox>
           </el-checkbox-group>
         </el-form-item>
-        <el-form-item label="启用">
-          <el-switch v-model="form.enabled" />
-        </el-form-item>
         <el-form-item label="到期时间">
           <el-date-picker
             v-model="form.expiresAt"
@@ -191,6 +186,8 @@ import { api, errorMessage } from '../api'
 
 const operationOptions = ['INSERT', 'SELECT', 'UPDATE', 'DELETE']
 
+const selectedIds = ref([])
+const deleting = ref(false)
 const items = ref([])
 const datasources = ref([])
 const plugins = ref([])
@@ -199,7 +196,7 @@ const loading = ref(false)
 const page = ref(1)
 const pageSize = ref(20)
 const total = ref(0)
-const filters = reactive({ name: '', dataSourceId: '', enabled: '', revoked: '' })
+const filters = reactive({ name: '', dataSourceId: '', enabled: '', revoked: '', status: 'active' })
 const tablesLoading = ref(false)
 const saving = ref(false)
 const dialogVisible = ref(false)
@@ -283,6 +280,7 @@ async function load(targetPage = page.value) {
         pageSize: pageSize.value,
         sort: 'id',
         direction: 'desc',
+        status: filters.status,
         name: filters.name || undefined,
         dataSourceId: filters.dataSourceId || undefined,
         enabled: filters.enabled === '' ? undefined : filters.enabled,
@@ -301,7 +299,7 @@ async function load(targetPage = page.value) {
 }
 
 function resetFilter() {
-  Object.assign(filters, { name: '', dataSourceId: '', enabled: '', revoked: '' })
+  Object.assign(filters, { name: '', dataSourceId: '', enabled: '', revoked: '', status: 'active' })
   load(1)
 }
 
@@ -431,6 +429,19 @@ async function rotate(row) {
   }
 }
 
+async function removeTokens(ids) {
+  try {
+    await ElMessageBox.confirm('从列表移除所选Token，历史调用和审计记录仍保留。此操作不可恢复。', '删除已撤销Token', { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' })
+    deleting.value = true
+    await api.deleteTokens(ids)
+    selectedIds.value = []
+    ElMessage.success('已移除，历史记录保留')
+    await load(1)
+  } catch (error) {
+    if (error !== 'cancel' && error !== 'close') ElMessage.error(errorMessage(error))
+  } finally { deleting.value = false }
+}
+
 async function revoke(row) {
   try {
     await ElMessageBox.confirm(`确定撤销 Token「${row.name}」吗？撤销后不可恢复。`, '撤销确认', {
@@ -459,6 +470,8 @@ onMounted(() => load(1))
 </script>
 
 <style scoped>
+.token-table-toolbar { display: flex; align-items: center; margin-bottom: 16px; }
+
 .filter-card {
   margin-bottom: 16px;
 }

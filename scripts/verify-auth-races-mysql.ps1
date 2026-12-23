@@ -48,7 +48,7 @@ try {
     $env:SPRING_DATASOURCE_DRIVER_CLASS_NAME = 'com.mysql.cj.jdbc.Driver'
     $env:MYSQL_TARGET_TEST = 'true'
 
-    & ./mvnw.cmd -q '-Dtest=AuthRefreshRaceTests,MySqlLastAdminIT,Step7ManagementTests' test
+    & ./mvnw.cmd -q '-Dtest=AuthRefreshRaceTests,MySqlLastAdminIT,Step7ManagementTests,ApiTokenApiTests' test
     if ($LASTEXITCODE -ne 0) {
         throw 'MySQL account concurrency verification failed'
     }
