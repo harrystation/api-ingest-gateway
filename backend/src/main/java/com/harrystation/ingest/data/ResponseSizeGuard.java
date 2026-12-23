@@ -57,6 +57,16 @@ public class ResponseSizeGuard {
             maxSelectResponseBytes());
     }
 
+    public void ensureTableInfoResponse(
+        String traceId,
+        String requestId,
+        TableInfoResult result
+    ) {
+        countJsonBytes(
+            new ApiDataResponse<>("OK", "ok", traceId, requestId, result),
+            maxSelectResponseBytes());
+    }
+
     private static boolean containsLimitExceeded(Throwable failure) {
         Throwable current = failure;
         while (current != null) {

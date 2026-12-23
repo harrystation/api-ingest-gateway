@@ -21,6 +21,14 @@ public final class DataResponses {
         return ResponseEntity.ok(new ApiDataResponse<>("OK", "ok", traceId, requestId, data));
     }
 
+    public static ResponseEntity<Object> successTableInfo(
+        String traceId,
+        String requestId,
+        TableInfoResult data
+    ) {
+        return ResponseEntity.ok(new ApiDataResponse<>("OK", "ok", traceId, requestId, data));
+    }
+
     public static ResponseEntity<Object> error(ApiException exception, String traceId, String requestId) {
         HttpHeaders headers = new HttpHeaders();
         if (exception.getRetryAfterSeconds() != null) {
