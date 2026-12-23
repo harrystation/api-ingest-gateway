@@ -1,8 +1,8 @@
 # V1.2 用户数据源授权接口契约
 
-状态：**Step 1/2/3 已完成并经过 review；Step 4 已实现并等待 review（本文件仍是全部 V1.2 的契约基线）**。Step 2 实现数据源能力/ADMIN 授权/V7；Step 3 实现 V8、USER 自助、Token 归属与关联失效；Step 4 实现统一运行时授权、排队后重查、`/api/v1/table-info`、受控 DDL/样本/预算/日志、旧 `/api/insert` 的 INSERT 上限和真实 MySQL 验证。完整前端仍属 Step 5，未部署、未推送。
+状态：**Step 1/2/3/4 已完成并经过 review；Step 5 已实现并等待 review（本文件仍是全部 V1.2 的契约基线）**。Step 2 实现数据源能力/ADMIN 授权/V7；Step 3 实现 V8、USER 自助接口、Token 归属与关联失效；Step 4 实现统一运行时授权、排队后重查、`/api/v1/table-info`、受控 DDL/样本/预算/日志、旧 `/api/insert` 的 INSERT 上限和真实 MySQL 验证；Step 5 实现 ADMIN 用户授权/能力/归属筛选页面、USER 我的数据源/我的 Token、角色路由、关联失效确认和完整中英手册。Step 5 新增授权响应 `userTokensRevoked`（列表/详情/创建为 0，编辑/撤销为服务端本次撤销数量）；未部署、未推送。
 
-基线：Step 4 代码基线 `aba4e8f`（迁移 V1～V8）；路径、字段和错误码以本文件为准；设计文档第 13 节列出已确认项与冻结项。
+基线：Step 4 修复基线 `faecb0f`（迁移 V1～V8）；路径、字段和错误码以本文件为准；设计文档第 13 节列出已确认项与冻结项。
 
 ## 1. 通用约定
 
@@ -141,7 +141,8 @@ GET /api/admin/users/{userId}/data-source-grants
       "revoked": false,
       "revokedAt": null,
       "createdAt": "2026-12-23T02:00:00Z",
-      "updatedAt": "2026-12-23T02:05:00Z"
+      "updatedAt": "2026-12-23T02:05:00Z",
+      "userTokensRevoked": 0
     }
   ],
   "total": 1,
@@ -154,6 +155,7 @@ GET /api/admin/users/{userId}/data-source-grants
 - 用户不存在：404 `NOT_FOUND`。
 - 只有**授权未撤销、是当前授权、目标用户启用、数据源启用**时，`effectiveAllowedOperations` = 已保存授权 CRUD 操作 ∩ 数据源当前 CRUD 上限，`effectiveAllowTableInfo` = 授权 `allowTableInfo` ∩ 数据源 `allowTableInfo`。以上任一条件不满足时，两者分别返回 `[]` 和 `false`；不静默改写已保存的 `allowedOperations`/`allowTableInfo`。数据源停用时 `dataSourceEnabled=false`；不改变授权行。响应字段仅供展示，元数据查询/数据执行仍须各自完整鉴权，不能以 `effective*` 作为安全依据。
 - 历史授权（`status=all/revoked`）同样返回 `revoked` 和 `revokedAt`；历史行不提供恢复。已撤销或不是当前指针的授权，`effectiveAllowedOperations=[]`、`effectiveAllowTableInfo=false`，但保存的 `allowedOperations`/`allowTableInfo` 和表集合仍原样返回（Step 2 已实现）。
+- Step 5 补充响应字段 `userTokensRevoked`：列出/详情/创建响应为 0；编辑和撤销响应为同一事务内实际撤销的 USER Token 数量，页面直接展示该服务端值，不自行推断。旧 Token 不因后续重新授权恢复。
 
 ### 3.2 创建
 
@@ -646,9 +648,9 @@ table-info 调用不写管理审计，按第 5.1 节写 `data_call_log`（`opera
 
 ## 11. 复验入口
 
-- OpenAPI 与 operationId 在 Step 4 已同步到 `1.2.0-step4`，56 paths / 73 唯一 operationId；本文件是契约来源之一。
-- 第 2/3/4 步分别以 H2 合同测试 + 真实 MySQL 专项 IT 验证本文件中的字段、错误、版本、事务和并发；第 6 步做完整验收。
-- Step 4 的 H2/MySQL 证据和未实现项见 [V1_2_STEP4_ACCEPTANCE.md](V1_2_STEP4_ACCEPTANCE.md)；接口和实现若在后续 review 调整，必须同步更新本文件和设计/验收计划。
+- OpenAPI 与 operationId 在 Step 5 已同步到 `1.2.0-step5`，56 paths / 73 唯一 operationId；本文件是契约来源之一。
+- 第 2/3/4/5 步分别以 H2 合同测试 + 真实 MySQL 专项 IT + 隔离实例浏览器验收验证本文件中的字段、错误、版本、事务、并发和角色边界；第 6 步做完整验收。
+- Step 5 的页面、浏览器、手册和未实现项见 [V1_2_STEP5_ACCEPTANCE.md](V1_2_STEP5_ACCEPTANCE.md)；接口和实现若在后续 review 调整，必须同步更新本文件和设计/验收计划。
 
 ## 12. 已确认的接口选择（review 答复）
 

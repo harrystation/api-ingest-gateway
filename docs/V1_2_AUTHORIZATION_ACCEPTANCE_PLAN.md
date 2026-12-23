@@ -1,6 +1,6 @@
 # V1.2 用户数据源授权验收计划
 
-状态：**Step 1 已通过 review；Step 2 已实现并等待 review（本计划仍是全部 V1.2 的验收基线）**。Step 2 已执行数据源能力与 ADMIN 授权后端相关的 H2/真实 MySQL 验收；完整 Step 2 证据见 [V1_2_STEP2_ACCEPTANCE.md](V1_2_STEP2_ACCEPTANCE.md)。USER Token、`/api/v1/table-info` 执行、运行时上限拦截和完整前端验收仍属于后续步骤，不能因本计划列出而视为已验收。
+状态：**Step 1/2/3/4 已完成并经过 review；Step 5 已实现并等待 review（本计划仍是全部 V1.2 的验收基线）**。Step 2/3/4 的 H2、真实 MySQL、运行时和 table-info 证据见各自验收记录；Step 5 的前端、角色路由、授权/Token 失效、隔离浏览器、手册和 409/元数据/换号/批次证据见 [V1_2_STEP5_ACCEPTANCE.md](V1_2_STEP5_ACCEPTANCE.md)。后续 Step 6 发布验收仍未完成，不能因本计划列出而视为已验收。
 
 基线：`7538e7f`（v1.1.0），迁移 V1～V6，V1.1 验收记录 229 项后端测试通过；V1.2 新增 V7/V8 后必须保持 V1.1 行为。
 
@@ -146,6 +146,24 @@ Step 4 明确/补齐的契约：
 - `TABLE_INFO` 只进入 `data_call_log`，不写管理审计；日志筛选的 operation 枚举在 OpenAPI 与现有 LogsView 筛选源码中加入 TABLE_INFO；CRUD `DataOperation` 保持四类。
 - 旧 API Key 配置在数据源关闭 INSERT 时不能新建/继续启用；旧 `/api/insert` worker 重查 INSERT 上限并保持数值错误/Retry-After。
 - 未新增迁移；V1～V8 未修改。
+
+### 3.5 Step 5 页面、角色与浏览器验收
+
+Step 5 已新增/执行：
+
+- API 契约补充：授权响应 `userTokensRevoked`（列表/详情/创建 0，编辑/撤销为服务端同事务撤销数量），后端 H2 断言；OpenAPI schema 和 API 文档同步。
+- 前端实现：`api.js` 增加 ADMIN 用户授权和 `/api/me/**` 方法；`router.js` 角色 meta/重定向；`AppLayout` 角色菜单（ADMIN“用户与授权”折叠菜单、USER 只“我的数据源/我的 Token”）；ADMIN 数据源 CRUD/tableInfo 表单、用户授权历史/当前/effective/失效原因/version 409/关联失效确认、Token 归属筛选/只读 USER Token；USER 我的数据源安全投影/表列、我的 Token 创建/编辑/轮换/撤销/单删/批删/分页、table-info-only、一次性明文、换号/会话清理；LogsView 的 TABLE_INFO 筛选已随构建包含。
+- 前端测试：原会话 7 项 + 新角色/表身份/能力交集/异步 scope 6 项，共 **13 项通过**；`pnpm build` 通过，静态资源重建并打入 JAR。
+- 后端回归：`userTokensRevoked` 字段导致的后端改动已跑全量 H2 **296 项 / 57 个 H2 测试类（0 失败/错误）**，并重跑真实 MySQL Step 4 脚本（`MySqlStep4IT` 4、`MySqlUserTokenIT` 3、V8 迁移基线）和 Step 2 `MySqlGrantIT` 3，均通过。
+- 隔离浏览器：`verify-v12-step5-browser.ps1` 构建临时源码/JAR（不复制 data、运行数据库或凭据），启动独立端口和临时元/目标 H2，真实 Edge 无头执行 `frontend/tests/v12-step5.e2e.mjs`，结果 `V12_STEP5_BROWSER_OK`。证据截图在 `docs/step5-screenshots/`（测试账号/本地 H2，无生产凭据或明文 Token）。覆盖：
+  - ADMIN 首次改密、用户/数据源/Token/日志/归属筛选/只读 USER Token，以及打开用户与授权菜单。
+  - 数据源仅 INSERT/DELETE 时授权表单只出现 INSERT/DELETE；SELECT/UPDATE 不可勾选。
+  - A/B 两个 USER 首次改密；USER 菜单/直接 ADMIN URL 拒绝；A/B 各自数据源投影；A 的明文/Token 不进入 B 页面或本地存储；同上下文换号后不残留旧 Token。
+  - A 创建 table-info-only 与 CRUD-only Token；table-info 默认 false、无 SELECT 样本 403、table-info-only 插入 403、CRUD-only 真实 INSERT 200、SELECT/越权表 403；验证数据源计数确认目标表增量和越权表 0。
+  - 轮换、撤销、单删、批量 21 项跨页、末页删除后回退第 1 页。
+  - 授权编辑撤销关联 Token 并显示服务端 `userTokensRevoked`；重新授权生成新授权但旧 Token 仍 401；用户停用使会话/Token 失效，恢复后旧 Token 不复活；数据源暂停/恢复按当前权限生效；失权后仍可列出/清理已撤销 Token。
+  - 409 保留未提交表单并显示服务端最新内容；坏数据源元数据错误与空列表分开展示；TABLE_INFO 日志筛选；窄屏和长表名/长路径可读。
+- 未覆盖/限制：鉴权后的慢响应和双击重复提交没有在浏览器中人为注入延迟，由 6 项异步 scope/表单禁用测试和 7 项会话竞态测试覆盖机制；旧 V1.1 Step7 浏览器脚本的 USER no-access 断言已不适用于 Step 5，未重跑完整旧脚本；未做真实 MySQL 浏览器、生产部署、多实例或 Step 6。
 
 ## 4. 迁移与升级验证
 

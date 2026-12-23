@@ -1,6 +1,6 @@
 # V1.2 用户数据源授权设计
 
-状态：**Step 1/2/3 已完成并经过 review；Step 4 已实现并等待 review（本文件仍是全部 V1.2 的设计基线）**。Step 2 实现数据源能力上限/`allowTableInfo`、ADMIN 用户授权后端、V7；Step 3 实现 V8、用户 Token 归属、`/api/me/**` 投影与自助 Token、关联失效和管理端兼容；Step 4 实现统一运行时授权、排队后重查、`/api/v1/table-info`、受控 DDL/样本/预算/日志、旧接口 INSERT 上限和真实 MySQL 专项；完整前端仍属 Step 5，未部署、未推送。
+状态：**Step 1/2/3/4 已完成并经过 review；Step 5 已实现并等待 review（本文件仍是全部 V1.2 的设计基线）**。Step 2 实现数据源能力上限/`allowTableInfo`、ADMIN 用户授权后端、V7；Step 3 实现 V8、用户 Token 归属、`/api/me/**` 投影与自助 Token、关联失效和管理端兼容；Step 4 实现统一运行时授权、排队后重查、`/api/v1/table-info`、受控 DDL/样本/预算/日志、旧接口 INSERT 上限和真实 MySQL 专项；Step 5 实现 ADMIN 用户与授权折叠菜单、数据源能力、USER 我的数据源/我的 Token、角色路由、table-info-only、归属筛选、关联失效确认和中英手册；未部署、未推送。
 
 基线与版本：
 
@@ -608,4 +608,4 @@ Token 页面（ADMIN 与 USER 共用行为、不同数据范围）：
 
 - 本文件、API 契约和验收计划是 Step 1 全部产出；review 修复追加在 `6ae8609` 之后，没有创建 Java 类、Vue 组件、SQL 文件或修改运行中服务。
 - 当前工作区在修复前为干净 `6ae8609`；本步骤只新增/更新 Markdown 文档。
-- Step 2 数据源上限与 ADMIN 用户授权后端已通过 review；Step 3 已完成 V8、用户 Token 归属、USER 自助接口、关联失效、管理端兼容与 H2/MySQL/并发专项；Step 4 已完成统一运行时授权、排队后重查、`/api/v1/table-info`、受控 DDL/样本/预算/日志、旧接口 INSERT 上限与真实 MySQL 专项，等待 review。Step 4 未改 V1～V8、未做完整前端、未部署、未推送，不能替代 Step 5 验收。
+- Step 2 数据源上限与 ADMIN 用户授权后端已通过 review；Step 3 已完成 V8、用户 Token 归属、USER 自助接口、关联失效、管理端兼容与 H2/MySQL/并发专项；Step 4 已完成统一运行时授权、排队后重查、`/api/v1/table-info`、受控 DDL/样本/预算/日志、旧接口 INSERT 上限与真实 MySQL 专项；Step 5 已完成 ADMIN 用户/授权/数据源能力/Token 归属页面、USER 我的数据源/我的 Token、角色路由、关联失效确认、中英手册和隔离浏览器验收，等待 review。Step 5 未改 V1～V8、未部署、未推送，不替代 Step 6 发布验收。

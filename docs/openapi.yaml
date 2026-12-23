@@ -1,20 +1,21 @@
 openapi: 3.0.3
 info:
   title: API Data Gateway API
-  version: 1.2.0-step4
+  version: 1.2.0-step5
   license:
     name: Internal proprietary use only
     url: https://github.com/harrystation/ai-ingest-gateway
   description: |
     Step 8 release-acceptance contract for machine-token data execution, admin authentication, users, tokens, data sources and runtime management.
 
-    Implemented through V1.2 Step 4 (development; not a released V1.2):
+    Implemented through V1.2 Step 5 (development; not a released V1.2):
     - data source `allowedOperations` / `allowTableInfo` capability fields and V7 migration
     - ADMIN user data source grant history/current pointer, physical-table validation, version conflict and audit
     - V8 token owner/grant/version fields, USER self-service `/api/me/data-sources` and `/api/me/tokens`, table-info-only tokens, and grant/user-change token invalidation
     - unified runtime ADMIN/USER token authorization for `/api/v1/data` and `/api/insert`, data source current limits, recheck after queue admission
     - `POST /api/v1/table-info`: structured columns/PKs, bounded reference DDL, optional ≤10-row sample, effective permissions and safe TABLE_INFO logs
-    - Step 4 does NOT include the full Step 5 frontend, deployment or Step 6 release acceptance.
+    - Step 5 ADMIN users/grants/capability UI, USER My data sources/My tokens, role routes, ownership filters, destructive-grant confirmations and server `userTokensRevoked` count; Chinese/English guides
+    - Step 5 does NOT include deployment or Step 6 release acceptance.
 
     Implemented through Step 8:
     - `POST /api/v1/data` JSON input plugin with INSERT, SELECT, UPDATE and DELETE
@@ -470,7 +471,7 @@ paths:
       operationId: putAdminDataSourceGrant
       tags: [DataSourceGrants]
       summary: Edit a current grant
-      description: user/dataSource are immutable; the current version is required. Omitted/null capability fields preserve existing values; explicit []/false shrink. The merged configuration is validated inside the transaction against the locked current grant and data source. Success increments version; token linkage/invalidation is deliberately not implemented until Step 3.
+      description: user/dataSource are immutable; the current version is required. Omitted/null capability fields preserve existing values; explicit []/false shrink. The merged configuration is validated inside the transaction against the locked current grant and data source. Success increments version and revokes all USER-owned tokens associated with the grant in the same transaction; the response `userTokensRevoked` carries the server count and old tokens are not restored by later reauthorization.
       security:
         - adminBearer: []
       requestBody:
@@ -506,7 +507,7 @@ paths:
       operationId: postAdminDataSourceGrantRevoke
       tags: [DataSourceGrants]
       summary: Revoke a current grant
-      description: Deletes the current pointer and retains revoked history in the same transaction. The version is required. No restore endpoint exists.
+      description: Deletes the current pointer, revokes the grant and revokes all USER-owned tokens associated with the grant in the same transaction; history is retained. The version is required. The response `userTokensRevoked` carries the server count. No restore endpoint exists and old tokens are not restored.
       security:
         - adminBearer: []
       requestBody:
@@ -3670,6 +3671,7 @@ components:
         - effectiveAllowTableInfo
         - version
         - revoked
+        - userTokensRevoked
       properties:
         id:
           type: string
@@ -3716,6 +3718,9 @@ components:
         updatedAt:
           type: string
           format: date-time
+        userTokensRevoked:
+          type: integer
+          description: Number of USER-owned tokens revoked by this mutation. Present as 0 on list/get/create responses; update/revoke return the server-side count so the UI does not infer it.
 
     DataSourceGrantPage:
       type: object

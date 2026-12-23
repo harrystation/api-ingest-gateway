@@ -108,7 +108,7 @@ Step 2 管理接口：[docs/DRIVER_DATASOURCE_API.md](DRIVER_DATASOURCE_API.md)
 
 ## V1.2 用户数据源授权闭环（v1.2.0）
 
-状态：**Step 1/2/3 已完成并经过 review；Step 4 已实现并等待 review。** Step 4 完成统一运行时授权、排队后重查、`/api/v1/table-info` 的结构/参考 DDL/受控样本、旧 `/api/insert` 的 INSERT 上限、响应预算/日志和真实 MySQL 专项；尚未实现完整前端/Step 5 或 Step 6 发布验收，未部署。
+状态：**Step 1/2/3/4 已完成并经过 review；Step 5 已实现并等待 review。** Step 5 完成 ADMIN 用户授权/数据源能力/用户 Token 归属、USER 我的数据源/我的 Token、角色路由、关联失效确认、中英手册和隔离浏览器验收；尚未进入 Step 6、未部署、未推送。
 基线：`aba4e8f`（Step 3 review 修复）之上继续；运行版本仍为 `v1.1.0`，迁移 V1～V8；当前部署状态不变，不修改服务器上的运行文件。
 计划迁移：V7 与 V8 均已实现；Step 4 未新增迁移，V1～V8 未修改。
 
@@ -120,7 +120,7 @@ Step 2 管理接口：[docs/DRIVER_DATASOURCE_API.md](DRIVER_DATASOURCE_API.md)
 | 2 | 数据源 CRUD/table-info 上限、用户授权后端（V7） | 已实现，待 review |
 | 3 | USER 自助 Token（`/api/me/data-sources`、`/api/me/tokens`、TableInfo-only Token）与 V8 | 已实现，待 review |
 | 4 | 数据执行时权限检查（创建/运行两层）+ `POST /api/v1/table-info` 共用调度/预算/排队重查 | 已实现，待 review |
-| 5 | ADMIN/USER 页面、菜单、归属/table-info 展示、授权/数据源表单 | 未开始 |
+| 5 | ADMIN/USER 页面、菜单、归属/table-info 展示、授权/数据源表单 | 已实现，待 review |
 | 6 | 迁移、并发、完整验收和发布记录 | 未开始 |
 
 ### 执行约定（V1.2）
@@ -142,7 +142,9 @@ Step 2 管理接口：[docs/DRIVER_DATASOURCE_API.md](DRIVER_DATASOURCE_API.md)
 - Step 3 实施边界：数据源停用不撤销 Token；授权编辑/撤销、用户停用会撤销关联 USER Token（ADMIN Token 不受影响）；`allowTableInfo` 独立于 CRUD，`/api/me/data-sources/{id}/columns` 需要当前有效授权和数据源的 table-info；USER Token 输入插件固定 `json`；USER Token 名称/表/操作/`allowTableInfo`/`enabled` 补丁语义与 `expiresAt` 清除语义见 API 第 4.7 节。Step 3 仍未实现数据面运行时交集、table-info 执行/排队重查和前端，不能独立部署。
 - Step 3 验证结果：H2 全量 267 项通过（V1.1 229 + Step 2 20 + Step 3 18；52 个 H2 测试类，0 失败/错误）；真实 MySQL 8.3.0 的 V8 空库/V1→V8/V7→V8 迁移通过，`MySqlUserTokenIT` 3 项、Step 2 `MySqlGrantIT` 3 项、`MySqlLastAdminIT` 2 项通过；OpenAPI 55 paths / 72 唯一 operationId；隔离临时源目录打包成功（31,465,349 bytes，SHA-256 `6E6A953C8FDAA5C1BB8AD902C63CE1B1D0BB41EA1982E1D3FCE874F2BB3BC549`）。详见 [V1_2_STEP3_ACCEPTANCE.md](V1_2_STEP3_ACCEPTANCE.md)。
 - Step 4 实施边界：Step 4 不新增迁移，V1～V8 未改；运行时鉴权与展示用 `ApiTokenResponseMapper` 分离，ADMIN/USER 的 token/owner/grant/version/data-source/plugin 交集在 worker 开始前重查；`/api/v1/data` 与旧 `/api/insert` 保留调度/事务/响应/数值合同；`/api/v1/table-info` 只接受机器 Bearer，独立严格 JSON，`includeSample` 需要当前有效 SELECT，DDL/样本/列/权限整体受预算限制，`data_call_log` 只记安全字段。完整前端/Step 5 与发布验收不在本步。
-- Step 4 验证结果：H2 全量 294 项通过（V1.1 229 + Step 2 20 + Step 3 18 + Step 4 25；57 个 H2 测试类，0 失败/错误）；真实 MySQL 8.3.0 的 V8 迁移基线、`MySqlStep4IT` 4 项、`MySqlUserTokenIT` 3 项、`MySqlGrantIT` 3 项、`MySqlLastAdminIT` 2 项通过；OpenAPI 56 paths / 73 唯一 operationId；隔离临时源目录打包成功（31,502,164 bytes，SHA-256 `C4DC0407A1F77B1DC944420A695053094BCBFB849E065D102E4DC71EA3FA5288`）。详见 [V1_2_STEP4_ACCEPTANCE.md](V1_2_STEP4_ACCEPTANCE.md)。
+- Step 4 验证结果：H2 全量 294 项通过（V1.1 229 + Step 2 20 + Step 3 18 + Step 4 25；57 个 H2 测试类，0 失败/错误）；真实 MySQL 8.3.0 的 V8 迁移基线、`MySqlStep4IT` 4 项、`MySqlUserTokenIT` 3 项、`MySqlGrantIT` 3 项、`MySqlLastAdminIT` 2 项通过；OpenAPI 56 paths / 73 唯一 operationId；隔离临时源目录打包成功（31,502,164 bytes，SHA-256 `C4DC0407A1F77B1DC944420A695053094BCBFB849E065D102E4DC71EA3FA5288`）。随后用户 Step 4 修复提交 `faecb0f` 补齐复合主键顺序和 includeSample 默认值；详见 [V1_2_STEP4_ACCEPTANCE.md](V1_2_STEP4_ACCEPTANCE.md)。
+- Step 5 实施边界：Step 5 不改 V1～V8、不提升版本、不新增迁移；新增授权响应 `userTokensRevoked` 为服务端同事务撤销数量；前端只调用既有 `/api/admin/**` 与 `/api/me/**`，不绕过契约；角色路由拒绝直接输入他人页面；USER 明文只存在于创建/轮换时的本地内存态弹窗，不进入存储/URL/日志；浏览器验收使用隔离端口、H2 临时元库/目标库和新构建静态资源，不停止现有预览。
+- Step 5 验证结果：后端 H2 全量 **296 项 / 57 个 H2 测试类**通过（0 失败/错误，含 `userTokensRevoked` 断言）；前端 **13 项**通过（原会话 7 + 角色/能力/异步 6），`pnpm build` 通过；隔离实例浏览器 **V12_STEP5_BROWSER_OK**（19 张脱敏截图，ADMIN+A/B、IN/OUT 范围、table-info、授权失效、DS 暂停、批次删除/分页、409、元数据错误、换号与会话失效）；真实 MySQL 8.3.0：Step 4 脚本（含 `MySqlStep4IT` 4、`MySqlUserTokenIT` 3、V8 迁移基线）和 Step 2 `MySqlGrantIT` 3 通过；OpenAPI `1.2.0-step5` 56 paths / 73 唯一 operationId；隔离打包成功（31,516,747 bytes，SHA-256 `398E331E510B90FB3F2E33789B2F0257E09EE93160074710B317209BD6A85CE3`）。详见 [V1_2_STEP5_ACCEPTANCE.md](V1_2_STEP5_ACCEPTANCE.md)。
 
 ### Step 1 文档
 
@@ -152,5 +154,6 @@ Step 2 管理接口：[docs/DRIVER_DATASOURCE_API.md](DRIVER_DATASOURCE_API.md)
 - [V1_2_STEP2_ACCEPTANCE.md](V1_2_STEP2_ACCEPTANCE.md)：Step 2 实际测试结果、V7/MySQL 迁移、锁/版本、安全边界、打包结果和未验证项。
 - [V1_2_STEP3_ACCEPTANCE.md](V1_2_STEP3_ACCEPTANCE.md)：Step 3 实际测试结果、V8/MySQL 迁移、归属隔离、关联失效、锁顺序、OpenAPI/打包和未实现边界。
 - [V1_2_STEP4_ACCEPTANCE.md](V1_2_STEP4_ACCEPTANCE.md)：Step 4 实际实现、运行时授权/排队重查、table-info、H2/MySQL、OpenAPI/打包和未完成项。
+- [V1_2_STEP5_ACCEPTANCE.md](V1_2_STEP5_ACCEPTANCE.md)：Step 5 页面/路由/手册、H2/前端/MySQL/隔离浏览器、409/元数据/换号/批次验收、OpenAPI/打包和未覆盖项。
 
-Step 1 的设计/契约已通过 review；8 个原确认项按用户答复冻结，见设计文档第 13 节，不再等待逐项确认。Step 2/3 已通过 review；Step 4 已完成并等待 review，当前不进入 Step 5、不推送、不部署。
+Step 1 的设计/契约已通过 review；8 个原确认项按用户答复冻结，见设计文档第 13 节，不再等待逐项确认。Step 2/3/4 已通过 review；Step 5 已完成并等待 review，当前不进入 Step 6、不推送、不部署。

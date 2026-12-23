@@ -1,5 +1,7 @@
 # V1.2 Step 5 详细执行说明：完整前端与用户手册
 
+状态：**已实现并等待 review**（基线 `faecb0f`；未新增迁移、未改 V1～V8、未提升版本、未推送、未部署、未停止现有预览）。页面、测试、手册、隔离浏览器记录和提交见 [V1_2_STEP5_ACCEPTANCE.md](V1_2_STEP5_ACCEPTANCE.md)。
+
 ## 1. 目标与边界
 
 基于本次 Step 4 修复提交，实现 ADMIN 数据源授权、USER 自助 Token、角色路由和完整使用文档。开始前记录 HEAD、status、版本与现有运行进程，保留所有历史提交，不 reset/rebase。
