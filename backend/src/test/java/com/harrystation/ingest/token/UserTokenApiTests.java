@@ -451,7 +451,8 @@ class UserTokenApiTests {
                     "allowedOperations", List.of("INSERT"),
                     "allowTableInfo", false,
                     "version", 0))))
-            .andExpect(status().isOk());
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.userTokensRevoked").value(1));
         assertEquals(1, tokenRevoked(userId, fixture.dataSourceId(), userTokenId));
         assertEquals(0, tokenRevoked(null, fixture.dataSourceId(), adminTokenId));
         assertEquals(1, count(
@@ -563,7 +564,8 @@ class UserTokenApiTests {
                 .header("Authorization", "Bearer " + adminToken)
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"version\":0}"))
-            .andExpect(status().isOk());
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.userTokensRevoked").value(1));
         mockMvc.perform(post("/api/me/tokens/" + tokenId + "/revoke")
                 .header("Authorization", fixture.userSession().bearer()))
             .andExpect(status().isOk());

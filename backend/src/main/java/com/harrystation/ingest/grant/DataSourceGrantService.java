@@ -210,7 +210,7 @@ public class DataSourceGrantService {
             }
             int userTokensRevoked = tokenRepository.revokeUserTokensByGrant(id);
             DataSourceGrantRecord fresh = requireGrant(id);
-            DataSourceGrantResponse response = toResponse(fresh, user, dataSource);
+            DataSourceGrantResponse response = toResponse(fresh, user, dataSource, userTokensRevoked);
             auditService.recordSuccess(
                 "DATA_SOURCE_GRANT_UPDATE",
                 "data_source_grant",
@@ -258,7 +258,7 @@ public class DataSourceGrantService {
             int userTokensRevoked = tokenRepository.revokeUserTokensByGrant(id);
             DataSourceGrantRecord fresh = requireGrant(id);
             DataSourceRecord dataSource = requireDataSource(fresh.dataSourceId());
-            DataSourceGrantResponse response = toResponse(fresh, user, dataSource);
+            DataSourceGrantResponse response = toResponse(fresh, user, dataSource, userTokensRevoked);
             auditService.recordSuccess(
                 "DATA_SOURCE_GRANT_REVOKE",
                 "data_source_grant",
@@ -340,6 +340,15 @@ public class DataSourceGrantService {
         UserRecord user,
         DataSourceRecord dataSource
     ) {
+        return toResponse(grant, user, dataSource, 0);
+    }
+
+    private DataSourceGrantResponse toResponse(
+        DataSourceGrantRecord grant,
+        UserRecord user,
+        DataSourceRecord dataSource,
+        int userTokensRevoked
+    ) {
         List<TableIdentity> tables = codec.readTables(grant.allowedTablesJson());
         List<DataOperation> operations = codec.readOperations(grant.allowedOperationsJson());
         boolean current = repository.findCurrentGrantId(grant.userId(), grant.dataSourceId())
@@ -370,7 +379,8 @@ public class DataSourceGrantService {
             grant.revoked(),
             grant.revokedAt(),
             grant.createdAt(),
-            grant.updatedAt());
+            grant.updatedAt(),
+            userTokensRevoked);
     }
 
     private UserRecord requireUser(long userId) {

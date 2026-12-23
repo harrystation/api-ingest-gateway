@@ -21,6 +21,7 @@ public record DataSourceGrantResponse(
     boolean revoked,
     Instant revokedAt,
     Instant createdAt,
-    Instant updatedAt
+    Instant updatedAt,
+    int userTokensRevoked
 ) {
 }
