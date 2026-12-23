@@ -1,6 +1,6 @@
 # V1.2 用户数据源授权验收计划
 
-状态：**Step 1 review 修复稿（计划，尚未执行）**。本步骤只定义验收范围、数据、层次和预期；没有新增测试代码或运行新功能测试。在 `6ae8609` 基础上补充独立 table-info、三层 `allowTableInfo`、当前指针复合外键和锁/元数据校验边界。
+状态：**Step 1 已通过 review；Step 2 进行中（本计划仍是全部 V1.2 的验收基线）**。Step 2 只执行数据源能力与 ADMIN 授权后端相关的 H2/MySQL 验收；USER Token、table-info 执行和完整前端验收属于后续步骤。
 
 基线：`7538e7f`（v1.1.0），迁移 V1～V6，V1.1 验收记录 229 项后端测试通过；V1.2 新增 V7/V8 后必须保持 V1.1 行为。
 
@@ -81,6 +81,9 @@
 | 47 | 数据源 only table-info/空 CRUD | DS CRUD 空但 `allowTableInfo=true` 允许；DS 两者都为空/关闭 400；授权/Token 同理；已有 DS/Token 不会默认空 CRUD | H2、MySQL |
 | 48 | table-info 响应预算/无任意 SQL | 样本最多 10 行；不能传 columns/where/limit；响应大小预算、有界文本读取、statement timeout 生效；不执行 DDL/任意 SQL | H2、MySQL |
 | 49 | table-info 队列后权限收缩/Token 轮换 | 排队期间关闭 tableInfo/撤销授权/停用用户/撤销 Token，worker 开始前拒绝；Token 轮换继承 tableInfo 并在授权收缩时失败；DDL/样本不泄漏 | H2、MySQL |
+| 50 | 数据源能力字段省略/保留契约 | 创建省略 `allowTableInfo` 为 false、省略 CRUD 默认四项；更新省略字段保留原值；显式 `[]`/false 才清空/关闭；显式 null 不等于空/关闭；两者都无能力 400 | H2、MySQL |
+| 51 | DDL 回退与整体响应预算 | 目标方言不支持/无结果才降级 `JDBC_METADATA`/`NONE`；超时、查询取消、连接中断/断开、权限/目标错误不得被回退掩盖；列+主键+DDL+样本+权限整体受响应大小预算，不截断成伪成功 DDL | H2、MySQL、故障注入 |
+| 52 | 物理身份后表权限交集 | 授权表与 Token 表先经 `PhysicalTableResolver` 规范化到真实 `PhysicalTableKey`，再求交集；原始 JSON/字符串不相等但物理身份相同的表可正确相交，同名跨 schema/大小写不误相交 | H2、MySQL |
 
 ## 3. 复用已有测试与需要的实现测试
 

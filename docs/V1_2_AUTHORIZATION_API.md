@@ -1,6 +1,6 @@
 # V1.2 用户数据源授权接口契约
 
-状态：**Step 1 review 修复稿（尚未实现）**。在 `6ae8609` 的基础上补齐 `allowTableInfo`、`POST /api/v1/table-info`、DDL/样本/最终有效权限、当前授权指针复合约束和锁/版本规则；没有生成 OpenAPI 代码或实现。
+状态：**Step 1 已通过 review；Step 2 进行中（本文件是全部 V1.2 的契约基线）**。Step 2 只实现数据源能力字段和 ADMIN 用户授权后端；USER Token、`/api/v1/table-info` 执行和完整前端仍属后续步骤，不能因本文件描述它们而视为已实现。
 
 基线：`7538e7f`（v1.1.0）。路径、字段和错误码以本文件为准；设计文档第 13 节列出已确认的 8 项与本次 review 修复冻结项。
 
@@ -84,7 +84,7 @@
 
 - 创建未提供 `allowedOperations` 时默认四项，`allowTableInfo` 默认 false；元素未知/重复返回 400 `VALIDATION_ERROR`。
 - `allowedOperations` 显式空数组只有在 `allowTableInfo=true` 时合法；两者都不提供/同时为空时返回 400。**至少一项能力**。
-- 更新未提供时保留现有值；更新可以通过显式 `allowTableInfo=false`/空 CRUD 收缩，但不能同时没有能力。
+- 更新未提供 `allowedOperations` 时保留现有 CRUD 集合，未提供 `allowTableInfo` 时保留现有值；更新可以通过显式 `allowTableInfo=false`/空 CRUD 收缩，但不能同时没有能力。显式 JSON null 按“未提供”处理，不表示清空/关闭；清空必须显式空数组，关闭必须显式 false。
 - 当前 `version` 乐观锁继续适用；更新时版本不匹配 409 `VERSION_CONFLICT`。
 - 数据源 `GET`、`/page` 响应增加 `"allowedOperations": [...]`、`"allowTableInfo": true|false`。
 - table-info 不属于 CRUD 操作集合，不从 SELECT/INSERT 推导；数据源关闭 `allowTableInfo` 后，所有机器 Token 的 table-info 立即不可用。
@@ -525,8 +525,11 @@ Content-Type: application/json
   - `DATABASE`：从目标方言读取到原生 DDL；`ddlExact=true`；
   - `JDBC_METADATA`：由 JDBC 元数据生成参考 DDL；`ddlExact=false`；
   - `NONE`：无法生成；`ddl=null`，`ddlExact=false`。
+  - 只有目标方言/驱动明确不支持或没有可用 DDL 结果时才允许降级到 `JDBC_METADATA`/`NONE`。**超时、查询取消、连接中断/断开、权限或目标库执行错误必须按现有超时/取消/连接/目标错误语义传播，不能回退成参考 DDL 或 `NONE` 而掩盖失败。**
 - `includeSample=true` 时：本次凭据的最终有效集合必须包含 `SELECT`（`effectiveAllowedOperations`），否则**整个请求拒绝** 403 `FORBIDDEN`，不能只返回结构。样本最多 10 行；`sample.truncated=true` 表示表中还有样本之外的行（建议查询 11 行探测，但响应最多 10 行）；样本由服务端使用该表的列集合读取，不允许客户端指定列/where/limit/SQL；沿用现有 SELECT 值转换、有界文本读取、响应大小预算和 statement timeout。`includeSample=false` 时 `sample=null`，不读取目标数据，只读取结构/参考 DDL。
 - `effectivePermissions` 必须返回本次凭据的最终有效权限：`allowedOperations` 是数据源/授权/Token/插件交集后的 CRUD 集合；`allowTableInfo` 是最终三段交集；`allowedTables` 是最终有效表集合。只有 table-info 的 Token 返回 `allowedOperations=[]`、`allowTableInfo=true`。
+- 表集合必须在授权表和 Token 表都经 `PhysicalTableResolver` 规范化到真实 `PhysicalTableKey(catalog,schema,table)` 后再求交，不能直接比较原始 JSON 或客户端字符串。
+- 整个 table-info 响应（列、主键、DDL、样本、最终权限）受统一响应大小预算约束；DDL 也受长度/读取预算限制，超预算按现有有界错误返回，不能截断成看似成功的 DDL。
 - 成功响应不返回密码、JDBC URL、连接用户名、驱动/连接池配置或任何不在本次授权范围内的表信息。
 
 权限与错误：
@@ -551,7 +554,7 @@ Content-Type: application/json
 1. 机器 Token 必须有效、启用、未撤销、未过期。
 2. 用户 Token 的归属用户必须存在且启用；关联授权必须是当前授权，当前指针指向同一授权，Token 的 `grantVersion` 等于当前版本。
 3. 有效操作 = `数据源 allowedOperations ∩ 授权 allowedOperations ∩ Token allowedOperations ∩ 插件支持操作`。
-4. 有效表 = `授权 allowedTables ∩ Token allowedTables`；再经 `PhysicalTableResolver` 解析请求表；请求表必须与解析后的真实对象一致。
+4. 有效表 = `授权 allowedTables ∩ Token allowedTables`；两边先经 `PhysicalTableResolver` 规范化到真实 `PhysicalTableKey(catalog,schema,table)` 再求交，不能直接比较原始 JSON/字符串；再解析请求表；请求表必须与解析后的真实对象一致。
 5. 数据源必须存在且启用；缺失/停用沿用 `DATASOURCE_UNAVAILABLE`/`DATASOURCE_DISABLED` 语义。
 6. 排队任务在 worker 开始前执行以上检查；已开始执行的事务不承诺被撤销操作回滚。
 

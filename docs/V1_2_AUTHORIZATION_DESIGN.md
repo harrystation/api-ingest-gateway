@@ -1,6 +1,6 @@
 # V1.2 用户数据源授权设计
 
-状态：**Step 1 review 修复稿（尚未实现）**。在 `6ae8609` 的基础上补齐独立 table-info 权限/接口、当前授权指针复合外键、元数据校验锁外执行与锁/版本矩阵；本步骤没有业务代码、数据库迁移、服务器配置或部署变更。
+状态：**Step 1 已通过 review；Step 2 进行中（本文件仍是全部 V1.2 的设计基线）**。Step 1 的 table-info、当前授权指针复合外键、锁外元数据校验与锁/版本矩阵已冻结；Step 2 只实现数据源能力上限和 ADMIN 用户授权后端/V7，不实现 USER Token、table-info 执行或前端。
 
 基线与版本：
 
@@ -106,7 +106,8 @@
 
 - `data_source` 新增允许操作集合，取值 `INSERT/SELECT/UPDATE/DELETE`；另新增独立的 `allowTableInfo`（查看表结构）布尔权限。**table-info 不属于 CRUD 操作集合，不从任何 CRUD 操作推导。**
 - 现有数据源在迁移时填充全部四种 CRUD；`allowTableInfo` 历史/默认值为 **false**（不自动开放新能力），管理员后续显式开启。
-- 新建数据源未提供 `allowedOperations` 时默认全部四种，`allowTableInfo` 默认 false；`allowedOperations` 显式为空的，只有在 `allowTableInfo=true` 时才合法，否则 400。**每个数据源必须至少拥有一种能力：至少一个 CRUD 操作或 `allowTableInfo=true`。** 整体停用仍使用现有 `enabled`。
+- 新建数据源未提供 `allowedOperations` 时默认全部四种，未提供 `allowTableInfo` 时默认 false；`allowedOperations` 显式为空的，只有在 `allowTableInfo=true` 时才合法，否则 400。**每个数据源必须至少拥有一种能力：至少一个 CRUD 操作或 `allowTableInfo=true`。** 整体停用仍使用现有 `enabled`。
+- 更新数据源未提供 `allowedOperations` 时保留现有 CRUD 集合；未提供 `allowTableInfo` 时保留现有值；显式空数组/false 才表示清空/关闭。不得用 null 或空集合推断“全部权限”。
 - 该上限是数据源对所有调用方式的共同上限：管理员 Token、用户 Token、旧 `/api/insert` 和旧 API Key 都必须遵守 CRUD 上限；`allowTableInfo` 约束机器 Token 的 table-info 能力。
 - 上限收缩/关闭 tableInfo 后不静默改写用户授权表/操作或 Token 配置；运行时取交集，页面显示当前有效范围。数据源停用时 `allowTableInfo` 也不可用。
 - 上限扩大/开启 tableInfo 不会自动给授权或 Token 增加它自身没有的能力。
@@ -128,7 +129,7 @@
 ### 4.3 Token 自身权限
 
 - Token 仍保存 `allowed_tables_json`、`allowed_operations_json`，并新增独立的 `allow_table_info`；用户 Token 创建时只能选择其当前授权中的数据源、表、CRUD 操作和 table-info 能力，且必须是授权集合的子集。
-- 表授权使用与现有执行链相同的 `PhysicalTableResolver` 规则：授权表、Token 表、请求表统一解析到真实 `catalog/schema/table`。省略 catalog/schema 由连接默认值解析，不能当通配符。
+- 表授权使用与现有执行链相同的 `PhysicalTableResolver` 规则：授权表、Token 表、请求表统一解析到真实 `catalog/schema/table`。省略 catalog/schema 由连接默认值解析，不能当通配符。**表权限交集必须在物理身份规范化之后计算；不得直接比较原始 JSON 字符串、客户端输入字符串或未解析的大小写。**
 - 管理员 Token（`owner_type=ADMIN`）保持现有 V1.1 的全局表/操作语义，但必须遵守数据源当前 CRUD 上限和 `allowTableInfo`；历史管理员 Token 的 `allowTableInfo` 默认为 false。
 - 用户 Token（`owner_type=USER`）的权限来源固定为关联授权；不能由客户端请求扩大为授权之外的 DS、表、CRUD 操作或 table-info 能力。
 - 每个 Token 必须至少拥有一项能力：CRUD 操作集合非空或 `allowTableInfo=true`。允许创建只有 table-info、`allowedOperations=[]` 的用户 Token。
@@ -402,7 +403,7 @@ erDiagram
 1. worker `authenticateById` 之后，解析 Token 的归属类型/归属用户/授权 id/授权版本。
 2. 用户 Token：重新读取归属用户（必须启用）和当前授权（必须有效、当前指针指向同一授权、Token 保存的授权版本等于当前版本）。
 3. 计算有效操作：`DS 上限 ∩ 授权操作 ∩ Token 操作 ∩ 插件支持操作`。
-4. 计算有效表：`授权表 ∩ Token 表`，再交给 `PhysicalTableResolver` 按真实元数据解析请求 TableIdentity。
+4. 计算有效表：`授权表 ∩ Token 表`；两边必须先经 `PhysicalTableResolver` 规范化到真实 `PhysicalTableKey(catalog,schema,table)` 后求交，不能直接比较原始 JSON/字符串。有效表再交给 `PhysicalTableResolver` 按真实元数据解析请求 TableIdentity。
 5. 数据源必须存在且启用；数据源停用/删除沿用现有错误和队列取消流程。
 6. 排队任务在 worker 开始前执行以上检查；已经开始的请求不新增中止后回滚承诺。
 
@@ -423,7 +424,8 @@ erDiagram
 - 请求表必须落在有效表集合内，并沿用 `PhysicalTableResolver` 做真实元数据解析；表不存在或无权访问使用同一响应，避免探测。
 - 响应返回：解析后的表身份、结构化列（沿用现有列元数据并增加主键标记）、主键列表、参考 DDL、`ddlSource`、`ddlExact`、`includeSample`、样本（如请求）、以及**本次凭据的最终有效权限**（最终 CRUD 操作集合、`allowTableInfo`、有效表集合）。
 - `includeSample=true` 额外要求最终有效 `SELECT`；没有 SELECT 时整个请求拒绝，不能只返回结构。样本最多 10 行，不能传任意列/where/limit/SQL；使用现有响应预算、有界文本读取和 statement timeout。未请求样本时不执行任何目标数据读取（元数据/DDL 读取除外）。
-- 参考 DDL：优先从目标方言读取原生 DDL（`ddlSource=DATABASE`，`ddlExact=true`）；不可用时由 JDBC 元数据生成参考 DDL（`ddlSource=JDBC_METADATA`，`ddlExact=false`）；两者都不可用则 `ddlSource=NONE`、`ddl=null`、`ddlExact=false`。DDL 只读展示，不能执行；不作为可执行迁移来源。
+- 参考 DDL：优先从目标方言读取原生 DDL（`ddlSource=DATABASE`，`ddlExact=true`）；只有目标方言/驱动明确不支持或无 DDL 结果时，才由 JDBC 元数据生成参考 DDL（`ddlSource=JDBC_METADATA`，`ddlExact=false`）；两者都不可用则 `ddlSource=NONE`、`ddl=null`、`ddlExact=false`。**回退不得吞掉超时、查询取消、连接中断/断开、权限或目标库执行错误；这些错误按现有超时/取消/连接/目标错误语义传播，不能伪装成 `ddlSource=NONE` 或元数据参考 DDL。** DDL 只读展示，不能执行；不作为可执行迁移来源。
+- 整个 table-info 响应（结构化列、主键、DDL、样本、最终权限）受统一的响应大小预算约束；DDL 生成本身也受长度上限和读取预算限制，不能只限制样本。超预算返回现有有界错误，不能截断成不完整但看似成功的 DDL。
 - 执行链：使用同一接收准入/请求体内存预算、`DataExecutionPool` 的全局/单源许可和排队、`DeferredResult`、执行预算、statement timeout、数据源停用队列取消；worker 开始前重查 Token/用户/授权/数据源；不新增第二套池或调度。table-info 请求的 JSON 由专用解析器解析，不使用输入插件的 CRUD 解析。
 - 日志：`data_call_log` 记录 `operation=TABLE_INFO`、表名、状态、样本返回行数、队列/执行耗时和脱敏错误；不记录 DDL、列清单或样本值。成功/失败不写管理审计。table-info 正常响应中的最终权限由当前快照计算，不额外返回连接信息。
 - 错误：未认证/Token/用户/授权失效 401；无 tableInfo、表不存在/无权、includeSample 无 SELECT 统一 403（其中样本权限错误不泄漏其他表）；请求格式 400；数据源停用/不可用按现有数据面语义 422/503；队列 429/504 等沿用现有有界错误。`TOKEN_CONFIG_CHANGED` 沿用 worker 排队后 DS/插件变化语义。
