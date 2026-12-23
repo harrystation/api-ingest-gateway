@@ -8,6 +8,7 @@ import com.harrystation.ingest.data.DataExecutionControl;
 import com.harrystation.ingest.data.DataWriteTransaction;
 import com.harrystation.ingest.data.PhysicalTableResolver;
 import com.harrystation.ingest.data.ResolvedTable;
+import com.harrystation.ingest.data.dto.DataOperation;
 import com.harrystation.ingest.datasource.DataSourceRecord;
 import com.harrystation.ingest.datasource.DataSourceRegistry;
 import com.harrystation.ingest.datasource.DataSourceRepository;
@@ -100,6 +101,9 @@ public class IngestService {
                     "API Key 绑定的数据源不存在"));
             if (!dataSource.enabled()) {
                 throw new ApiException(HttpStatus.FORBIDDEN, "数据源已停用");
+            }
+            if (!dataSource.allowedOperations().contains(DataOperation.INSERT)) {
+                throw new ApiException(HttpStatus.FORBIDDEN, "数据源当前未允许 INSERT");
             }
 
             List<Map<String, JsonNode>> rows = insertWriter.parseRows(request.insertData());

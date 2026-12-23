@@ -2,6 +2,8 @@ package com.harrystation.ingest.apikey;
 
 import com.harrystation.ingest.common.ApiException;
 import com.harrystation.ingest.common.PageResponse;
+import com.harrystation.ingest.data.dto.DataOperation;
+import com.harrystation.ingest.datasource.DataSourceRecord;
 import com.harrystation.ingest.datasource.DataSourceRepository;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -65,8 +67,14 @@ public class ApiKeyService {
         if (request.dataSourceId() == null) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "请选择数据源");
         }
-        dataSourceRepository.findById(request.dataSourceId())
+        DataSourceRecord dataSource = dataSourceRepository.findById(request.dataSourceId())
             .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "数据源不存在"));
+        if (!dataSource.allowedOperations().contains(DataOperation.INSERT)) {
+            throw new ApiException(
+                HttpStatus.BAD_REQUEST,
+                "VALIDATION_ERROR",
+                "数据源当前未允许 INSERT，不能创建启用中的 API Key");
+        }
         List<String> allowedTables = normalizeTables(request.allowedTables());
         if (allowedTables.isEmpty()) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "至少选择一张允许写入的表");
@@ -100,6 +108,15 @@ public class ApiKeyService {
         if (allowedTables.isEmpty()) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "至少选择一张允许写入的表");
         }
+        boolean finalEnabled = request.enabled() != null ? request.enabled() : existing.enabled();
+        DataSourceRecord dataSource = dataSourceRepository.findById(existing.dataSourceId())
+            .orElseThrow(() -> new ApiException(HttpStatus.INTERNAL_SERVER_ERROR, "API Key 绑定的数据源不存在"));
+        if (finalEnabled && !dataSource.allowedOperations().contains(DataOperation.INSERT)) {
+            throw new ApiException(
+                HttpStatus.BAD_REQUEST,
+                "VALIDATION_ERROR",
+                "数据源当前未允许 INSERT，不能保留启用中的 API Key");
+        }
         ApiKeyRecord updated = new ApiKeyRecord(
             existing.id(),
             request.name().trim(),
@@ -107,7 +124,7 @@ public class ApiKeyService {
             existing.keyHash(),
             existing.keyPrefix(),
             String.join(",", allowedTables),
-            request.enabled() != null ? request.enabled() : existing.enabled(),
+            finalEnabled,
             existing.createdAt(),
             existing.updatedAt()
         );

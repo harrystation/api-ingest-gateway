@@ -81,9 +81,18 @@ public class ApiTokenResponseMapper {
         List<DataOperation> operations = codec.readOperations(record.allowedOperationsJson());
         List<TableIdentity> effectiveTables = new ArrayList<>();
         List<DataOperation> effectiveOperations = new ArrayList<>();
+        Set<TableIdentity> grantTables = Set.of();
+        Set<DataOperation> grantOperations = Set.of();
+        if (active && record.isUserOwned()) {
+            try {
+                grantTables = new LinkedHashSet<>(codec.readTables(grant.allowedTablesJson()));
+                grantOperations = new LinkedHashSet<>(codec.readOperations(grant.allowedOperationsJson()));
+            } catch (ApiException ex) {
+                active = false;
+            }
+        }
         if (active) {
             if (record.isUserOwned()) {
-                Set<TableIdentity> grantTables = new LinkedHashSet<>(codec.readTables(grant.allowedTablesJson()));
                 for (TableIdentity table : tables) {
                     if (grantTables.contains(table)) {
                         effectiveTables.add(table);
@@ -92,9 +101,6 @@ public class ApiTokenResponseMapper {
             } else {
                 effectiveTables.addAll(tables);
             }
-            Set<DataOperation> grantOperations = record.isUserOwned()
-                ? new LinkedHashSet<>(codec.readOperations(grant.allowedOperationsJson()))
-                : Set.of();
             for (DataOperation operation : operations) {
                 if (dataSource.allowedOperations().contains(operation)
                     && plugin.operations().contains(operation)

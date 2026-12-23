@@ -10,8 +10,11 @@ import java.sql.DatabaseMetaData;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import org.springframework.http.HttpStatus;
@@ -36,6 +39,63 @@ public class PhysicalTableResolver {
         String unauthorizedMessage,
         boolean notFoundAsBadRequest
     ) {
+        return resolveAuthorized(
+            connection,
+            dataSource,
+            allowedTables,
+            null,
+            requested,
+            unauthorizedMessage,
+            notFoundAsBadRequest);
+    }
+
+    public ResolvedTable resolveAuthorized(
+        Connection connection,
+        DataSourceRecord dataSource,
+        List<TableIdentity> tokenAllowedTables,
+        List<TableIdentity> grantAllowedTables,
+        TableIdentity requested,
+        String unauthorizedMessage,
+        boolean notFoundAsBadRequest
+    ) {
+        return resolveAuthorizedTable(
+            connection,
+            dataSource,
+            tokenAllowedTables,
+            grantAllowedTables,
+            requested,
+            unauthorizedMessage,
+            notFoundAsBadRequest).table();
+    }
+
+    public AuthorizedTableResolution resolveForTableInfo(
+        Connection connection,
+        DataSourceRecord dataSource,
+        List<TableIdentity> tokenAllowedTables,
+        List<TableIdentity> grantAllowedTables,
+        TableIdentity requested,
+        String unauthorizedMessage,
+        boolean notFoundAsBadRequest
+    ) {
+        return resolveAuthorizedTable(
+            connection,
+            dataSource,
+            tokenAllowedTables,
+            grantAllowedTables,
+            requested,
+            unauthorizedMessage,
+            notFoundAsBadRequest);
+    }
+
+    private AuthorizedTableResolution resolveAuthorizedTable(
+        Connection connection,
+        DataSourceRecord dataSource,
+        List<TableIdentity> tokenAllowedTables,
+        List<TableIdentity> grantAllowedTables,
+        TableIdentity requested,
+        String unauthorizedMessage,
+        boolean notFoundAsBadRequest
+    ) {
         try {
             MetadataSnapshot snapshot = MetadataSnapshot.load(connection);
             TableRef requestedRef = snapshot.resolve(requested, true);
@@ -48,15 +108,48 @@ public class PhysicalTableResolver {
                 }
                 throw new ApiException(HttpStatus.FORBIDDEN, "FORBIDDEN", unauthorizedMessage);
             }
-            if (!snapshot.authorized(allowedTables, requestedRef)) {
+            if (!snapshot.authorized(tokenAllowedTables, requestedRef)
+                || (grantAllowedTables != null && !snapshot.authorized(grantAllowedTables, requestedRef))) {
                 throw new ApiException(HttpStatus.FORBIDDEN, "FORBIDDEN", unauthorizedMessage);
             }
-            return loadTable(connection, snapshot, requestedRef, dataSource);
+            ResolvedTable table = loadTable(connection, snapshot, requestedRef, dataSource);
+            return new AuthorizedTableResolution(
+                table,
+                effectiveTables(snapshot, tokenAllowedTables, grantAllowedTables));
         } catch (ApiException ex) {
             throw ex;
         } catch (SQLException ex) {
             throw JdbcErrors.metadataFailed(ex);
         }
+    }
+
+    private static List<TableIdentity> effectiveTables(
+        MetadataSnapshot snapshot,
+        List<TableIdentity> tokenAllowedTables,
+        List<TableIdentity> grantAllowedTables
+    ) {
+        if (tokenAllowedTables == null) {
+            return List.of();
+        }
+        Map<PhysicalTableKey, TableIdentity> effective = new LinkedHashMap<>();
+        for (TableIdentity allowed : tokenAllowedTables) {
+            TableRef resolved = snapshot.resolve(allowed, false);
+            if (resolved == null) {
+                continue;
+            }
+            if (grantAllowedTables != null && !snapshot.authorized(grantAllowedTables, resolved)) {
+                continue;
+            }
+            effective.putIfAbsent(
+                resolved.key(),
+                new TableIdentity(resolved.catalog, resolved.schema, resolved.table));
+        }
+        return effective.values().stream()
+            .sorted(Comparator
+                .comparing(TableIdentity::catalog, Comparator.nullsFirst(String::compareTo))
+                .thenComparing(TableIdentity::schema, Comparator.nullsFirst(String::compareTo))
+                .thenComparing(TableIdentity::table, Comparator.nullsFirst(String::compareTo)))
+            .toList();
     }
 
     private ResolvedTable loadTable(

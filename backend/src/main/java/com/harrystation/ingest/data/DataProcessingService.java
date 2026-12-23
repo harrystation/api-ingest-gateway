@@ -10,8 +10,9 @@ import com.harrystation.ingest.datasource.DataSourceRegistry;
 import com.harrystation.ingest.input.InputPlugin;
 import com.harrystation.ingest.input.InputPluginRegistry;
 import com.harrystation.ingest.token.ApiTokenAuthenticator;
-import com.harrystation.ingest.token.ApiTokenScopeService;
 import com.harrystation.ingest.token.AuthenticatedApiToken;
+import com.harrystation.ingest.token.RuntimeAuthorizationService;
+import com.harrystation.ingest.token.RuntimeTokenAuthorization;
 import com.harrystation.ingest.token.TableIdentity;
 import java.sql.Connection;
 import java.sql.SQLException;
@@ -29,7 +30,7 @@ public class DataProcessingService {
     private static final int MAX_ERROR_MESSAGE_LENGTH = 1000;
 
     private final ApiTokenAuthenticator tokenAuthenticator;
-    private final ApiTokenScopeService scopeService;
+    private final RuntimeAuthorizationService runtimeAuthorizationService;
     private final InputPluginRegistry pluginRegistry;
     private final DataSourceRegistry dataSourceRegistry;
     private final PhysicalTableResolver tableResolver;
@@ -44,7 +45,7 @@ public class DataProcessingService {
 
     public DataProcessingService(
         ApiTokenAuthenticator tokenAuthenticator,
-        ApiTokenScopeService scopeService,
+        RuntimeAuthorizationService runtimeAuthorizationService,
         InputPluginRegistry pluginRegistry,
         DataSourceRegistry dataSourceRegistry,
         PhysicalTableResolver tableResolver,
@@ -58,7 +59,7 @@ public class DataProcessingService {
         DataCallLogRepository callLogRepository
     ) {
         this.tokenAuthenticator = tokenAuthenticator;
-        this.scopeService = scopeService;
+        this.runtimeAuthorizationService = runtimeAuthorizationService;
         this.pluginRegistry = pluginRegistry;
         this.dataSourceRegistry = dataSourceRegistry;
         this.tableResolver = tableResolver;
@@ -97,6 +98,7 @@ public class DataProcessingService {
                     "TOKEN_CONFIG_CHANGED",
                     "机器 Token 配置已变化，请重新发起请求");
             }
+            RuntimeTokenAuthorization authorization = runtimeAuthorizationService.authorize(token);
             InputPlugin plugin = pluginRegistry.require(token.inputPluginCode());
             DataRequest request = plugin.parse(context.body());
             requestId = validateRequestId(request.requestId());
@@ -115,8 +117,8 @@ public class DataProcessingService {
                 case UPDATE -> crudRequestValidator.validateUpdateShape(request);
                 case DELETE -> crudRequestValidator.validateDeleteShape(request);
             }
-            scopeService.requireOperation(token, request.operation());
-            DataSourceRecord dataSource = scopeService.requireDataSource(token);
+            runtimeAuthorizationService.requireOperation(authorization, request.operation());
+            DataSourceRecord dataSource = authorization.dataSource();
 
             Connection connection = null;
             try {
@@ -140,9 +142,10 @@ public class DataProcessingService {
                 ResolvedTable table = tableResolver.resolveAuthorized(
                     connection,
                     dataSource,
-                    token.allowedTables(),
+                    authorization.tokenAllowedTables(),
+                    authorization.grantAllowedTables(),
                     new TableIdentity(request.catalog(), request.schema(), request.table()),
-                    "Token 未授权该表",
+                    "表不存在或无权访问",
                     false);
                 if (request.operation() != DataOperation.SELECT) {
                     TableTransactionSupport.require(connection, dataSource, table);
