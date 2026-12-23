@@ -108,9 +108,9 @@ Step 2 管理接口：[docs/DRIVER_DATASOURCE_API.md](DRIVER_DATASOURCE_API.md)
 
 ## V1.2 用户数据源授权闭环（v1.2.0）
 
-状态：**Step 1 已通过 review；Step 2 已实现并等待 review。** 本步完成数据源能力上限、ADMIN 用户数据源授权后端和 V7；尚未实现 USER 自助 Token、Token 关联失效、table-info 执行接口、运行时上限拦截或完整前端，未部署。
-基线：`b5edafa`（Step 1 契约）之上继续；运行版本仍为 `v1.1.0`（`7538e7f`），迁移 V1～V6；当前部署状态不变，不修改服务器上的运行文件。
-计划迁移：从 V7 开始；拟拆为 V7（数据源 CRUD/`allow_table_info` + 用户授权历史/当前指针，含复合外键）和 V8（Token 归属/授权关联/`allow_table_info`）；不得修改 V1～V6。
+状态：**Step 1/2 已通过 review；Step 3 已实现并等待 review。** Step 2 完成数据源能力上限、ADMIN 用户数据源授权后端和 V7；Step 3 完成 V8、USER 自助 Token/数据源投影、Token 归属、关联失效、管理端用户 Token 兼容和 H2/MySQL/并发专项；尚未实现 Step 4 运行时授权交集、table-info 执行接口或完整前端，未部署。
+基线：`a788dd4`（Step 2 review 修复）之上继续；运行版本仍为 `v1.1.0`，迁移 V1～V8；当前部署状态不变，不修改服务器上的运行文件。
+计划迁移：V7（数据源 CRUD/`allow_table_info` + 用户授权历史/当前指针，含复合外键）和 V8（Token 归属/授权关联/`allow_table_info`）均已实现；V1～V7 未修改。
 
 ### 六步执行计划
 
@@ -118,7 +118,7 @@ Step 2 管理接口：[docs/DRIVER_DATASOURCE_API.md](DRIVER_DATASOURCE_API.md)
 |---|---|---|
 | 1 | 冻结角色、权限矩阵、授权生命周期、数据增量、接口契约、兼容规则和验收计划；含独立 table-info/DDL/样本权限 | 已通过 review |
 | 2 | 数据源 CRUD/table-info 上限、用户授权后端（V7） | 已实现，待 review |
-| 3 | USER 自助 Token（`/api/me/data-sources`、`/api/me/tokens`、TableInfo-only Token）与 V8 | 未开始 |
+| 3 | USER 自助 Token（`/api/me/data-sources`、`/api/me/tokens`、TableInfo-only Token）与 V8 | 已实现，待 review |
 | 4 | 数据执行时权限检查（创建/运行两层）+ `POST /api/v1/table-info` 共用调度/预算/排队重查 | 未开始 |
 | 5 | ADMIN/USER 页面、菜单、归属/table-info 展示、授权/数据源表单 | 未开始 |
 | 6 | 迁移、并发、完整验收和发布记录 | 未开始 |
@@ -139,6 +139,8 @@ Step 2 管理接口：[docs/DRIVER_DATASOURCE_API.md](DRIVER_DATASOURCE_API.md)
 - Step 2 的实施边界：数据源能力字段和授权版本/撤销状态本步落库；授权编辑对关联 Token 的失效、Token 绑定授权版本和全部数据面拦截在后续步骤接入，不能把该后续行为标为本步验收。
 - Step 2 验证结果：H2 249 项通过（V1.1 229 + 新增 20；0 失败/错误）；真实 MySQL 8.3.0 的 V6→V7 迁移和 `MySqlGrantIT` 3 项通过；OpenAPI 45 paths / 61 唯一 operationId；临时目录打包成功。详见 [V1_2_STEP2_ACCEPTANCE.md](V1_2_STEP2_ACCEPTANCE.md)。
 - Step 2 review 修复：授权更新省略/null 能力字段保留原值、显式空/false 才收缩；事务内按锁定授权合并并重查版本；effective 在授权撤销/非当前/用户停用/数据源停用时为空；数据源删除后并发插入映射为 409 `DATASOURCE_IN_USE`。测试见 Step 2 验收记录。
+- Step 3 实施边界：数据源停用不撤销 Token；授权编辑/撤销、用户停用会撤销关联 USER Token（ADMIN Token 不受影响）；`allowTableInfo` 独立于 CRUD，`/api/me/data-sources/{id}/columns` 需要当前有效授权和数据源的 table-info；USER Token 输入插件固定 `json`；USER Token 名称/表/操作/`allowTableInfo`/`enabled` 补丁语义与 `expiresAt` 清除语义见 API 第 4.7 节。Step 3 仍未实现数据面运行时交集、table-info 执行/排队重查和前端，不能独立部署。
+- Step 3 验证结果：H2 全量 267 项通过（V1.1 229 + Step 2 20 + Step 3 18；52 个 H2 测试类，0 失败/错误）；真实 MySQL 8.3.0 的 V8 空库/V1→V8/V7→V8 迁移通过，`MySqlUserTokenIT` 3 项、Step 2 `MySqlGrantIT` 3 项、`MySqlLastAdminIT` 2 项通过；OpenAPI 55 paths / 72 唯一 operationId；隔离临时源目录打包成功（31,465,349 bytes，SHA-256 `6E6A953C8FDAA5C1BB8AD902C63CE1B1D0BB41EA1982E1D3FCE874F2BB3BC549`）。详见 [V1_2_STEP3_ACCEPTANCE.md](V1_2_STEP3_ACCEPTANCE.md)。
 
 ### Step 1 文档
 
@@ -146,5 +148,6 @@ Step 2 管理接口：[docs/DRIVER_DATASOURCE_API.md](DRIVER_DATASOURCE_API.md)
 - [V1_2_AUTHORIZATION_API.md](V1_2_AUTHORIZATION_API.md)：ADMIN 授权接口、USER 自助接口、管理端 Token 调整、独立 table-info 接口/DDL/样本/最终权限、错误码、分页/版本、审计和兼容。
 - [V1_2_AUTHORIZATION_ACCEPTANCE_PLAN.md](V1_2_AUTHORIZATION_ACCEPTANCE_PLAN.md)：55 项完整验收矩阵、H2/MySQL/浏览器层次、迁移、并发和回归出口；含 table-info、历史默认值、复合外键、锁/版本和重查场景。
 - [V1_2_STEP2_ACCEPTANCE.md](V1_2_STEP2_ACCEPTANCE.md)：Step 2 实际测试结果、V7/MySQL 迁移、锁/版本、安全边界、打包结果和未验证项。
+- [V1_2_STEP3_ACCEPTANCE.md](V1_2_STEP3_ACCEPTANCE.md)：Step 3 实际测试结果、V8/MySQL 迁移、归属隔离、关联失效、锁顺序、OpenAPI/打包和未实现边界。
 
-Step 1 的设计/契约已通过 review；8 个原确认项按用户答复冻结，见设计文档第 13 节，不再等待逐项确认。Step 2 已完成并等待 review；当前只等待 Step 2 的 review，不进入第 3/4 步，不部署。
+Step 1 的设计/契约已通过 review；8 个原确认项按用户答复冻结，见设计文档第 13 节，不再等待逐项确认。Step 2 已通过 review；Step 3 已完成并等待 review，当前不进入第 4 步、不推送、不部署。
