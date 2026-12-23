@@ -54,7 +54,7 @@ try {
     $env:SPRING_DATASOURCE_DRIVER_CLASS_NAME = 'com.mysql.cj.jdbc.Driver'
     $env:MYSQL_V12_STEP3_TEST = 'true'
 
-    & ./mvnw.cmd -q '-Dtest=MySqlUserTokenIT' test
+    & ./mvnw.cmd -q '-Dtest=MySqlUserTokenIT,UserTokenConcurrencyTests' test
     if ($LASTEXITCODE -ne 0) {
         throw 'MySQL V1.2 Step 3 verification failed'
     }

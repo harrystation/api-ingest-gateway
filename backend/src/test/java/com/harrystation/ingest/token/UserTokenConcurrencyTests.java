@@ -318,12 +318,20 @@ class UserTokenConcurrencyTests {
                 fixture.user().id(), tokenId, new UserTokenUpdateRequest(
                     "user-race", List.of(table()), List.of(DataOperation.INSERT, DataOperation.SELECT),
                     false, true, null)));
-            ApiTokenResponse adminResponse = admin.get(10, TimeUnit.SECONDS);
-            ApiTokenResponse ownerResponse = owner.get(10, TimeUnit.SECONDS);
-            assertEquals("USER", adminResponse.ownerType());
-            assertEquals("USER", ownerResponse.ownerType());
-            assertEquals(Long.toString(fixture.user().id()), adminResponse.ownerUserId());
-            assertEquals(Long.toString(fixture.user().id()), ownerResponse.ownerUserId());
+            int successes=0, conflicts=0;
+            for(var pending : List.of(admin, owner)) {
+                try {
+                    var result=pending.get(10,TimeUnit.SECONDS);
+                    successes++;
+                    assertEquals("USER",result.ownerType());
+                    assertEquals(Long.toString(fixture.user().id()),result.ownerUserId());
+                } catch(ExecutionException failure) {
+                    assertTrue(failure.getCause() instanceof ApiException);
+                    assertEquals("TOKEN_CONFIG_CHANGED",((ApiException)failure.getCause()).getCode());
+                    conflicts++;
+                }
+            }
+            assertEquals(1,successes);assertEquals(1,conflicts);
         } finally {
             executor.shutdownNow();
         }
@@ -400,6 +408,36 @@ class UserTokenConcurrencyTests {
         }
     }
 
+    @Test void largeIdsAreComparedByValue() {
+        Fixture f=fixture();long u=1001001,g=2001001;
+        jdbcTemplate.update("INSERT INTO sys_user(id,username,password_hash,role,enabled,must_change_password) VALUES (?,?,?,'USER',TRUE,FALSE)",u,"large-"+UUID.randomUUID(),"unused");
+        jdbcTemplate.update("INSERT INTO data_source_grant(id,user_id,data_source_id,allowed_tables_json,allowed_operations_json,allow_table_info,version) SELECT ?,?,data_source_id,allowed_tables_json,allowed_operations_json,allow_table_info,version FROM data_source_grant WHERE id=?",g,u,f.grantId());
+        jdbcTemplate.update("INSERT INTO data_source_grant_current(user_id,data_source_id,grant_id) VALUES (?,?,?)",u,f.dataSourceId(),g);
+        var token=tokenService.createForUser(u,new UserTokenCreateRequest("large",f.dataSourceId(),List.of(table()),List.of(DataOperation.INSERT),false,true,null));
+        assertEquals(List.of(DataOperation.INSERT),token.tokenInfo().effectiveAllowedOperations());
+        long id=Long.parseLong(token.tokenInfo().id());
+        tokenService.updateForUser(u,id,new UserTokenUpdateRequest("updated",null,null,null,null,null));
+        assertEquals(List.of(DataOperation.INSERT),tokenService.rotateForUser(u,id).tokenInfo().effectiveAllowedOperations());
+    }
+
+    @Test void configurationChangeBeforeTokenLockRejectsStaleWrites() throws Exception {
+        for(int scenario=0;scenario<3;scenario++) {
+            final int mode=scenario;Fixture f=fixture();long id=Long.parseLong(createToken(f,"snapshot").tokenInfo().id());
+            var entered=new CountDownLatch(1);var release=new CountDownLatch(1);var first=new java.util.concurrent.atomic.AtomicBoolean(true);
+            org.mockito.stubbing.Answer<Object> pause=inv->{if(first.compareAndSet(true,false)){entered.countDown();assertTrue(release.await(10,TimeUnit.SECONDS));}return inv.callRealMethod();};
+            if(mode==2)doAnswer(pause).when(tokenRepository).findByIdForUpdate(id);
+            else doAnswer(pause).when(tokenRepository).findByIdForUpdateForUser(f.user().id(),id);
+            var executor=Executors.newSingleThreadExecutor();
+            try {
+                var pending=executor.submit(()->{if(mode==2)return tokenService.rotateAsAdmin(id);if(mode==1)return tokenService.rotateForUser(f.user().id(),id);return tokenService.updateForUser(f.user().id(),id,new UserTokenUpdateRequest("stale",null,null,null,null,null));});
+                assertTrue(entered.await(5,TimeUnit.SECONDS));
+                jdbcTemplate.update("UPDATE api_token SET enabled=FALSE, expires_at=?, allowed_operations_json='[\"SELECT\"]' WHERE id=?",java.sql.Timestamp.from(java.time.Instant.now().plusSeconds(600)),id);
+                release.countDown();var failure=assertThrows(ExecutionException.class,()->pending.get(10,TimeUnit.SECONDS));
+                assertTrue(failure.getCause() instanceof ApiException);assertEquals("TOKEN_CONFIG_CHANGED",((ApiException)failure.getCause()).getCode());
+                assertEquals(1,count("SELECT COUNT(*) FROM api_token WHERE id=? AND enabled=FALSE AND revoked_at IS NULL",id));assertEquals(1,activeUserTokens(f.user().id()));
+            }finally{release.countDown();executor.shutdownNow();Mockito.reset(tokenRepository);}
+        }
+    }
     private ApiTokenSecretResponse createToken(Fixture fixture, String name) {
         return tokenService.createForUser(fixture.user().id(), new UserTokenCreateRequest(
             name, fixture.dataSourceId(), List.of(table()), List.of(DataOperation.INSERT),

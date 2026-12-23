@@ -667,3 +667,7 @@ table-info 调用不写管理审计，按第 5.1 节写 `data_call_log`（`opera
 - 当前授权指针增加 `(grant_id,user_id,data_source_id)` 复合外键；保留主键和 `grant_id` 唯一。
 - 元数据校验锁外执行；统一锁顺序和提交前版本/状态重查；数据源/用户/授权/Token 改变的结果已在设计第 9 节和本文件第 7 节定义。
 - 新增唯一数据面入口 `POST /api/v1/table-info`；不再声称不新增数据面 HTTP 入口。
+
+### Step3 review: concurrent Token configuration changes
+
+Two boxed Long values must be compared by value, including owner IDs and grant IDs above127. For USER-token edits/rotations on either USER or ADMIN routes, the locked Token must match the configuration snapshot used for validation. A concurrent change to name/table set/operation set/enabled/expiry/table-info returns409 TOKEN_CONFIG_CHANGED. No new secret is issued and the concurrent winner is preserved. Rotation checks current expiry under lock; unchanged disabled tokens may rotate but the replacement stays disabled. This is configuration-conflict detection, not a new public token-version API.

@@ -73,7 +73,7 @@ public class ApiTokenResponseMapper {
                 && record.grantVersion() != null
                 && grant.version() == record.grantVersion()
                 && grantRepository.findCurrentGrantId(record.ownerUserId(), record.dataSourceId())
-                    .map(id -> id == record.grantId())
+                    .map(id -> java.util.Objects.equals(id, record.grantId()))
                     .orElse(false);
         }
 

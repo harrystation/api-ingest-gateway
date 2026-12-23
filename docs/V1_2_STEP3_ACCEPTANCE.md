@@ -106,3 +106,11 @@
 - H2 受控交错中，软删除与同 Token 撤销竞争时，撤销可能因幂等语义返回成功或 404；两种顺序的最终状态均为已归档/已撤销，测试已断言最终数据库状态。
 - “批量撤销 vs 单个轮换”的批量路径采用授权撤销（一次撤销该授权下全部用户 Token）覆盖；Step 3 未新增批量撤销 Token 接口。
 - 未做真实多实例集群、浏览器/前端、生产网络或部署验证；未验证 Step 4 数据面路径。
+
+## Direct review fixes after 61b6dc4
+
+- Fixed three boxed Long identity comparisons: owner checks in edit/rotate and current-grant equality in response mapping. Values are compared using Objects.equals.
+- USER-token edits and rotations (including ADMIN management paths) compare locked token configuration with the validated snapshot. Changes to name, tables, operations, enabled, expiresAt or allowTableInfo return409 TOKEN_CONFIG_CHANGED; stale values are not written or copied into a newly rotated token. Rotation rechecks expiry under the token lock. An unchanged disabled token may rotate but remains disabled.
+- Added a large owner ID1001001/grant ID2001001 fixture and controlled config-change-before-lock tests. Updated the prior dual-editor test: one succeeds, the stale writer receives an explicit conflict, ownership is preserved.
+- H2 full suite:269 tests passed. Expanded isolated MySQL run: MySqlUserTokenIT3 + UserTokenConcurrencyTests11 passed. No migration, version bump, deployment or server changes.
+- The MySQL verification wrapper now includes the concurrency regression class. Historical full-suite267 count above is retained as the pre-fix baseline.

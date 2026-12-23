@@ -226,7 +226,7 @@ public class UserTokenService {
         if (!existing.isUserOwned() || existing.ownerUserId() == null) {
             throw new ApiException(HttpStatus.CONFLICT, "TOKEN_OWNER_MISMATCH", "不是用户归属 Token");
         }
-        if (selfUserId != null && existing.ownerUserId() != selfUserId) {
+        if (selfUserId != null && !java.util.Objects.equals(existing.ownerUserId(), selfUserId)) {
             throw new ApiException(HttpStatus.NOT_FOUND, "NOT_FOUND", "Token 不存在");
         }
         UserRecord owner = requireOwnerUser(existing.ownerUserId());
@@ -284,7 +284,7 @@ public class UserTokenService {
             if (lockedToken.revoked()) {
                 throw new ApiException(HttpStatus.CONFLICT, "TOKEN_REVOKED", "Token 已撤销，不能修改");
             }
-            if (!sameOwnership(lockedToken, existing)) {
+            if (!sameOwnership(lockedToken, existing) || !sameConfiguration(lockedToken, existing)) {
                 throw tokenConfigChanged();
             }
             validateUserCapabilities(operations, allowTableInfo, lockedGrant, dataSource);
@@ -347,7 +347,7 @@ public class UserTokenService {
         if (!existing.isUserOwned() || existing.ownerUserId() == null) {
             throw new ApiException(HttpStatus.CONFLICT, "TOKEN_OWNER_MISMATCH", "不是用户归属 Token");
         }
-        if (selfUserId != null && existing.ownerUserId() != selfUserId) {
+        if (selfUserId != null && !java.util.Objects.equals(existing.ownerUserId(), selfUserId)) {
             throw new ApiException(HttpStatus.NOT_FOUND, "NOT_FOUND", "Token 不存在");
         }
         requireOwnerUser(existing.ownerUserId());
@@ -392,10 +392,13 @@ public class UserTokenService {
             if (lockedToken.revoked()) {
                 throw new ApiException(HttpStatus.CONFLICT, "TOKEN_REVOKED", "Token 已撤销，不能轮换");
             }
-            if (!sameOwnership(lockedToken, existing)) {
+            if (!sameOwnership(lockedToken, existing) || !sameConfiguration(lockedToken, existing)) {
                 throw tokenConfigChanged();
             }
             validateUserCapabilities(operations, existing.allowTableInfo(), lockedGrant, dataSource);
+            if (lockedToken.expiredAt(clock.instant())) {
+                throw new ApiException(HttpStatus.CONFLICT, "TOKEN_EXPIRED", "Token已过期");
+            }
             String rawToken = secrets.newRawToken();
             long newId = repository.insert(new ApiTokenRecord(
                 null,
@@ -584,6 +587,14 @@ public class UserTokenService {
         return repository.findById(id).orElseThrow(UserTokenService::tokenNotFound);
     }
 
+    private static boolean sameConfiguration(ApiTokenRecord current, ApiTokenRecord snapshot) {
+        return java.util.Objects.equals(current.name(), snapshot.name())
+            && java.util.Objects.equals(current.allowedTablesJson(), snapshot.allowedTablesJson())
+            && java.util.Objects.equals(current.allowedOperationsJson(), snapshot.allowedOperationsJson())
+            && java.util.Objects.equals(current.expiresAt(), snapshot.expiresAt())
+            && current.enabled() == snapshot.enabled()
+            && current.allowTableInfo() == snapshot.allowTableInfo();
+    }
     private static boolean sameOwnership(ApiTokenRecord current, ApiTokenRecord snapshot) {
         return java.util.Objects.equals(current.ownerType(), snapshot.ownerType())
             && java.util.Objects.equals(current.ownerUserId(), snapshot.ownerUserId())
