@@ -1,6 +1,8 @@
 package com.harrystation.ingest.datasource;
 
+import com.harrystation.ingest.data.dto.DataOperation;
 import java.time.Instant;
+import java.util.List;
 
 public record DataSourceResponse(
     String id,
@@ -21,7 +23,9 @@ public record DataSourceResponse(
     boolean enabled,
     long version,
     Instant createdAt,
-    Instant updatedAt
+    Instant updatedAt,
+    List<DataOperation> allowedOperations,
+    boolean allowTableInfo
 ) {
     public static DataSourceResponse from(DataSourceRecord record, String driverName) {
         return new DataSourceResponse(
@@ -43,6 +47,8 @@ public record DataSourceResponse(
             record.enabled(),
             record.version(),
             record.createdAt(),
-            record.updatedAt());
+            record.updatedAt(),
+            record.allowedOperations(),
+            record.allowTableInfo());
     }
 }

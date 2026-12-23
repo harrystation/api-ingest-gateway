@@ -7,13 +7,16 @@ import com.harrystation.ingest.common.CryptoService;
 import com.harrystation.ingest.config.ConfigKeys;
 import com.harrystation.ingest.config.SystemConfigService;
 import com.harrystation.ingest.data.DataExecutionPool;
+import com.harrystation.ingest.data.dto.DataOperation;
 import com.harrystation.ingest.driver.JdbcDriverRecord;
 import com.harrystation.ingest.driver.JdbcDriverRepository;
 import com.harrystation.ingest.metadata.ColumnListResponse;
 import com.harrystation.ingest.metadata.MetadataService;
 import com.harrystation.ingest.metadata.TableListResponse;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -119,7 +122,9 @@ public class DataSourceService {
             "data_source",
             Long.toString(id),
             "name=" + record.name() + ", driverId=" + record.driverId()
-                + ", enabled=" + record.enabled());
+                + ", enabled=" + record.enabled()
+                + ", allowedOperations=" + record.allowedOperations()
+                + ", allowTableInfo=" + record.allowTableInfo());
         return response;
     }
 
@@ -172,7 +177,9 @@ public class DataSourceService {
             "data_source",
             Long.toString(id),
             "name=" + record.name() + ", driverId=" + record.driverId()
-                + ", enabled=" + record.enabled() + ", version=" + response.version());
+                + ", enabled=" + record.enabled() + ", version=" + response.version()
+                + ", allowedOperations=" + record.allowedOperations()
+                + ", allowTableInfo=" + record.allowTableInfo());
         return response;
     }
 
@@ -184,18 +191,20 @@ public class DataSourceService {
                 long tokens = repository.countApiTokenRefs(id);
                 long templates = repository.countEndpointTemplateRefs(id);
                 long legacyKeys = repository.countLegacyApiKeyRefs(id);
-                if (tokens > 0 || templates > 0 || legacyKeys > 0) {
+                long grants = repository.countGrantRefs(id);
+                if (tokens > 0 || templates > 0 || legacyKeys > 0 || grants > 0) {
                     throw new ApiException(
                         HttpStatus.CONFLICT,
                         "DATASOURCE_IN_USE",
-                        "数据源仍被 token、endpoint 模板或旧 API Key 引用",
+                        "数据源仍被 token、endpoint 模板、旧 API Key 或用户授权引用",
                         null,
                         null,
                         null,
                         Map.of(
                             "apiTokens", tokens,
                             "endpointTemplates", templates,
-                            "legacyApiKeys", legacyKeys));
+                            "legacyApiKeys", legacyKeys,
+                            "dataSourceGrants", grants));
                 }
                 if (repository.deleteById(id) == 0) {
                     throw new ApiException(HttpStatus.NOT_FOUND, "NOT_FOUND", "数据源不存在");
@@ -342,6 +351,28 @@ public class DataSourceService {
             ? request.enabled()
             : (existing == null || existing.enabled());
 
+        List<DataOperation> allowedOperations;
+        boolean allowTableInfo;
+        if (existing == null) {
+            allowedOperations = request.allowedOperations() == null
+                ? DataSourceRecord.ALL_OPERATIONS
+                : normalizeOperations(request.allowedOperations());
+            allowTableInfo = Boolean.TRUE.equals(request.allowTableInfo());
+        } else {
+            allowedOperations = request.allowedOperations() == null
+                ? existing.allowedOperations()
+                : normalizeOperations(request.allowedOperations());
+            allowTableInfo = request.allowTableInfo() == null
+                ? existing.allowTableInfo()
+                : request.allowTableInfo();
+        }
+        if (allowedOperations.isEmpty() && !allowTableInfo) {
+            throw new ApiException(
+                HttpStatus.BAD_REQUEST,
+                "VALIDATION_ERROR",
+                "数据源至少需要一项能力：CRUD 操作或 table-info");
+        }
+
         return new DataSourceRecord(
             existing == null ? null : existing.id(),
             name,
@@ -359,7 +390,22 @@ public class DataSourceService {
             enabled,
             existing == null ? 0 : existing.version(),
             existing == null ? null : existing.createdAt(),
-            existing == null ? null : existing.updatedAt());
+            existing == null ? null : existing.updatedAt(),
+            allowedOperations,
+            allowTableInfo);
+    }
+
+    private static List<DataOperation> normalizeOperations(List<DataOperation> rawOperations) {
+        Set<DataOperation> unique = new LinkedHashSet<>();
+        for (DataOperation operation : rawOperations) {
+            if (operation == null) {
+                throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "允许操作不能为空");
+            }
+            if (!unique.add(operation)) {
+                throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "允许操作不能重复");
+            }
+        }
+        return new ArrayList<>(unique);
     }
 
     private DataSourceResponse toResponse(DataSourceRecord record) {
