@@ -152,8 +152,8 @@ GET /api/admin/users/{userId}/data-source-grants
 ```
 
 - 用户不存在：404 `NOT_FOUND`。
-- `effectiveAllowedOperations` = 已保存授权 CRUD 操作 ∩ 数据源当前 CRUD 上限；`effectiveAllowTableInfo` = 授权 `allowTableInfo` ∩ 数据源 `allowTableInfo`；不静默改写已保存字段。数据源停用时 `dataSourceEnabled=false`；不改变授权行。
-- 历史授权（`status=all/revoked`）同样返回 `revoked` 和 `revokedAt`；历史行不提供恢复。`effectiveAllowedOperations`/`effectiveAllowTableInfo` 仍按“已保存值 ∩ 数据源当前上限”计算，调用方必须同时检查 `revoked`（Step 2 已实现）。
+- 只有**授权未撤销、是当前授权、目标用户启用、数据源启用**时，`effectiveAllowedOperations` = 已保存授权 CRUD 操作 ∩ 数据源当前 CRUD 上限，`effectiveAllowTableInfo` = 授权 `allowTableInfo` ∩ 数据源 `allowTableInfo`。以上任一条件不满足时，两者分别返回 `[]` 和 `false`；不静默改写已保存的 `allowedOperations`/`allowTableInfo`。数据源停用时 `dataSourceEnabled=false`；不改变授权行。响应字段仅供展示，元数据查询/数据执行仍须各自完整鉴权，不能以 `effective*` 作为安全依据。
+- 历史授权（`status=all/revoked`）同样返回 `revoked` 和 `revokedAt`；历史行不提供恢复。已撤销或不是当前指针的授权，`effectiveAllowedOperations=[]`、`effectiveAllowTableInfo=false`，但保存的 `allowedOperations`/`allowTableInfo` 和表集合仍原样返回（Step 2 已实现）。
 
 ### 3.2 创建
 
@@ -219,7 +219,8 @@ PUT /api/admin/data-source-grants/{grantId}
 - 用户、数据源不可修改；请求中的 `userId`/`dataSourceId` 不允许改变绑定，出现则按未知字段 400 拒绝。
 - 只能编辑当前有效授权；已撤销返回 409 `GRANT_REVOKED`。
 - `version` 必须匹配，否则 409 `VERSION_CONFLICT`。
-- 编辑请求按完整授权配置替换：`allowedTables` 必填且非空，`allowedOperations` 省略视为空，`allowTableInfo` 省略视为 false；编辑后仍必须至少有一项能力。不得用省略推断“保留旧能力”。
+- 编辑是补丁语义：`allowedTables` 必填且非空；`allowedOperations` 省略或 JSON null 时保留现有 CRUD 集合，显式 `[]` 才清空；`allowTableInfo` 省略或 JSON null 时保留现有值，显式 false 才关闭。合并后的最终配置再检查“至少一项能力”和数据源上限，不能把省略后的空值当成清空。
+- 事务内按当前授权行合并/重查版本；过期快照/过期原值不能覆盖新版本。失败时授权版本和成功审计都不改变。
 - 表/CRUD 操作/table-info 校验同创建（数据源必须启用、表真实、操作/能力属于数据源上限）。
 - Step 2 在同一事务内递增授权版本并写成功审计；**Token 关联/失效及受影响 Token 数量不在 Step 2 实现范围内**（V8 尚未创建），不能把“编辑已让所有用户 Token 失效”标为本步验收。该语义仍为后续步骤目标，不能单独发布 Step 2 到服务器。
 - 响应为更新后的 `GrantResponse`，`version` 递增。

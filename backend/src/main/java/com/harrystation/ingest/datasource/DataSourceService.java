@@ -188,26 +188,18 @@ public class DataSourceService {
             DataSourceRecord existing = findById(id);
             Set<Long> driverIds = existing.driverId() == null ? Set.of() : Set.of(existing.driverId());
             registry.withDriverReadLocks(driverIds, () -> {
-                long tokens = repository.countApiTokenRefs(id);
-                long templates = repository.countEndpointTemplateRefs(id);
-                long legacyKeys = repository.countLegacyApiKeyRefs(id);
-                long grants = repository.countGrantRefs(id);
-                if (tokens > 0 || templates > 0 || legacyKeys > 0 || grants > 0) {
-                    throw new ApiException(
-                        HttpStatus.CONFLICT,
-                        "DATASOURCE_IN_USE",
-                        "数据源仍被 token、endpoint 模板、旧 API Key 或用户授权引用",
-                        null,
-                        null,
-                        null,
-                        Map.of(
-                            "apiTokens", tokens,
-                            "endpointTemplates", templates,
-                            "legacyApiKeys", legacyKeys,
-                            "dataSourceGrants", grants));
+                if (hasReferences(id)) {
+                    throw dataSourceInUse(id);
                 }
-                if (repository.deleteById(id) == 0) {
-                    throw new ApiException(HttpStatus.NOT_FOUND, "NOT_FOUND", "数据源不存在");
+                try {
+                    if (repository.deleteById(id) == 0) {
+                        throw new ApiException(HttpStatus.NOT_FOUND, "NOT_FOUND", "数据源不存在");
+                    }
+                } catch (DataIntegrityViolationException ex) {
+                    // A grant/token/template/key can be inserted after the
+                    // reference counts but before this delete. The FK protects
+                    // the data; map the database race to the documented 409.
+                    throw dataSourceInUse(id);
                 }
                 registry.retire(id);
                 executionPool.onDataSourceDeleted(id);
@@ -220,6 +212,32 @@ public class DataSourceService {
             });
             return null;
         });
+    }
+
+    private boolean hasReferences(long id) {
+        return repository.countApiTokenRefs(id) > 0
+            || repository.countEndpointTemplateRefs(id) > 0
+            || repository.countLegacyApiKeyRefs(id) > 0
+            || repository.countGrantRefs(id) > 0;
+    }
+
+    private ApiException dataSourceInUse(long id) {
+        long tokens = repository.countApiTokenRefs(id);
+        long templates = repository.countEndpointTemplateRefs(id);
+        long legacyKeys = repository.countLegacyApiKeyRefs(id);
+        long grants = repository.countGrantRefs(id);
+        return new ApiException(
+            HttpStatus.CONFLICT,
+            "DATASOURCE_IN_USE",
+            "数据源仍被 token、endpoint 模板、旧 API Key 或用户授权引用",
+            null,
+            null,
+            null,
+            Map.of(
+                "apiTokens", tokens,
+                "endpointTemplates", templates,
+                "legacyApiKeys", legacyKeys,
+                "dataSourceGrants", grants));
     }
 
     public ConnectionTestResponse testUnsaved(TestConnectionRequest request) {

@@ -196,6 +196,77 @@ class MySqlGrantIT {
     }
 
     @Test
+    void grantUpdateOmissionAndEffectiveInvalidationOnMySql() throws Exception {
+        DataSourceResponse dataSource = createDataSource(
+            "mysql-omit-ds-", List.of(DataOperation.SELECT, DataOperation.INSERT), true);
+        UserRecord user = createUser("mysql-omit-user-", "USER", true);
+        long dataSourceId = Long.parseLong(dataSource.id());
+        MvcResult created = mockMvc.perform(post(grantPath(user.id()))
+                .header("Authorization", bearer())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(grantBody(
+                    dataSourceId, List.of(table(dataSourceId)), List.of("INSERT"), true))))
+            .andExpect(status().isOk())
+            .andReturn();
+        long grantId = objectMapper.readTree(created.getResponse().getContentAsString()).get("id").asLong();
+
+        Map<String, Object> omitCapabilities = new LinkedHashMap<>();
+        omitCapabilities.put("allowedTables", List.of(table(dataSourceId)));
+        omitCapabilities.put("version", 0);
+        mockMvc.perform(put("/api/admin/data-source-grants/" + grantId)
+                .header("Authorization", bearer())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(omitCapabilities)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.allowedOperations[0]").value("INSERT"))
+            .andExpect(jsonPath("$.allowTableInfo").value(true))
+            .andExpect(jsonPath("$.version").value(1));
+
+        long adminId = jdbcTemplate.queryForObject(
+            "SELECT id FROM sys_user WHERE username = 'admin'", Long.class);
+        userService.update(user.id(), "USER", false, adminId);
+        mockMvc.perform(get("/api/admin/data-source-grants/" + grantId)
+                .header("Authorization", bearer()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.allowedOperations[0]").value("INSERT"))
+            .andExpect(jsonPath("$.allowTableInfo").value(true))
+            .andExpect(jsonPath("$.effectiveAllowedOperations.length()").value(0))
+            .andExpect(jsonPath("$.effectiveAllowTableInfo").value(false));
+        userService.update(user.id(), "USER", true, adminId);
+        mockMvc.perform(get("/api/admin/data-source-grants/" + grantId)
+                .header("Authorization", bearer()))
+            .andExpect(jsonPath("$.effectiveAllowedOperations[0]").value("INSERT"))
+            .andExpect(jsonPath("$.effectiveAllowTableInfo").value(true));
+
+        dataSourceService.update(dataSourceId, new DataSourceRequest(
+            null, null, null, null, null, null, 0L, null, null, null, null, null, null, false));
+        mockMvc.perform(get("/api/admin/data-source-grants/" + grantId)
+                .header("Authorization", bearer()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.dataSourceEnabled").value(false))
+            .andExpect(jsonPath("$.effectiveAllowedOperations.length()").value(0))
+            .andExpect(jsonPath("$.effectiveAllowTableInfo").value(false));
+        dataSourceService.update(dataSourceId, new DataSourceRequest(
+            null, null, null, null, null, null, 1L, null, null, null, null, null, null, true));
+        mockMvc.perform(get("/api/admin/data-source-grants/" + grantId)
+                .header("Authorization", bearer()))
+            .andExpect(jsonPath("$.effectiveAllowedOperations[0]").value("INSERT"))
+            .andExpect(jsonPath("$.effectiveAllowTableInfo").value(true));
+
+        mockMvc.perform(post("/api/admin/data-source-grants/" + grantId + "/revoke")
+                .header("Authorization", bearer())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"version\":1}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.revoked").value(true));
+        mockMvc.perform(get("/api/admin/data-source-grants/" + grantId)
+                .header("Authorization", bearer()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.effectiveAllowedOperations.length()").value(0))
+            .andExpect(jsonPath("$.effectiveAllowTableInfo").value(false));
+    }
+
+    @Test
     void controlledConcurrentCreateLeavesOneCurrentGrantOnMySql() throws Exception {
         DataSourceResponse dataSource = createDataSource("mysql-conc-ds-", List.of(DataOperation.SELECT), false);
         UserRecord user = createUser("mysql-conc-user-", "USER", true);

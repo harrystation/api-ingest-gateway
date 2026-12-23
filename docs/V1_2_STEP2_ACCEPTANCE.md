@@ -4,7 +4,7 @@
 
 - 运行基线：`7538e7f`（v1.1.0，迁移 V1～V6）
 - Step 1 合同提交：`b5edafa`；契约细节补充：`476d68d`
-- Step 2 实现提交：`0c2cd21`（V7、数据源能力字段、ADMIN 授权后端）；严格拒绝未知/服务端管理字段：`1f81afc`
+- Step 2 实现提交：`0c2cd21`（V7、数据源能力字段、ADMIN 授权后端）；严格拒绝未知/服务端管理字段：`1f81afc`；本轮 review 修复（更新能力补丁、effective 失效、删除竞争映射、测试/文档）追加提交
 - 当前版本号/部署：未修改 `VERSION`，未升级、未重启、未部署。
 
 ## 1. 本步实现范围
@@ -29,13 +29,14 @@
 结果：
 
 - 退出码：0
-- H2 测试类：48 个（不含 `*IT` 类）
-- H2 测试：**245**，失败 0，错误 0（229 项 V1.1 基线 + 16 项 Step 2 新增）
-- Step 2 新增 H2 测试 16 项：
+- H2 测试类：49 个（不含 `*IT` 类）
+- H2 测试：**249**，失败 0，错误 0（229 项 V1.1 基线 + 20 项 Step 2 新增）
+- Step 2 新增 H2 测试 20 项：
   - `DataSourceCapabilityApiTests`：3
-  - `DataSourceGrantApiTests`：7
+  - `DataSourceGrantApiTests`：9
   - `DataSourceGrantAuditTests`：1
-  - `DataSourceGrantConcurrencyTests`：4
+  - `DataSourceGrantConcurrencyTests`：5
+  - `DataSourceGrantDeletionRaceTests`：1
   - `DataSourceGrantMigrationTests`：1
 
 覆盖重点：
@@ -43,7 +44,9 @@
 - 历史/默认/显式空/显式 false/重复操作/未知操作/仅 table-info/空能力拒绝。
 - 数据源删除被授权历史引用阻止；删除历史保留。
 - 授权 CRUD、历史保留、重新授权新 ID、版本冲突、当前唯一、用户/角色/停用/数据源停用/表不存在/跨 schema/重复物理表/仅有 table-info。
-- 有效能力按数据源当前上限求交，不静默改写保存值。
+- 更新能力补丁语义：省略/null `allowedOperations` 保留现有 CRUD、省略/null `allowTableInfo` 保留原值；显式 `[]`/false 收缩；全清空 400 且版本/成功审计不变；事务内与锁定授权合并，过期版本不能覆盖。
+- 有效能力按数据源当前上限求交，不静默改写保存值；已撤销、非当前指针、目标用户停用、数据源停用时 effective 为空/false，恢复启用/当前后重新按交集计算。
+- 数据源删除引用检查后发生并发授权插入时，FK 保护数据，DELETE 映射为 409 `DATASOURCE_IN_USE`（非 500）。
 - 当前指针复合外键拒绝跨用户/跨数据源错配。
 - 管理员/用户/未登录/首次未改密用户的授权接口边界；请求中出现 `id`/`userId`/`dataSourceId`/`createdBy` 等服务端管理字段时 400；响应不含连接凭据。
 - 成功审计同事务；创建/编辑/撤销的成功审计失败时业务与指针回滚，并留下独立失败审计。
@@ -79,10 +82,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-v12-step2-m
   -ConfigPath '<隔离测试配置>'
 ```
 
-结果：退出码 0，`RESULT=PASS`；`MySqlGrantIT` 2 项通过，失败 0、错误 0。
+结果：退出码 0，`RESULT=PASS`；`MySqlGrantIT` 3 项通过，失败 0、错误 0。
 
 - 真实 MySQL 元数据库 + 真实 MySQL 目标 schema。
 - 数据源能力创建/响应、授权创建/唯一冲突、编辑版本递增/冲突、撤销清指针/历史保留、成功审计。
+- MySQL 上授权更新省略能力字段保留、用户/数据源停用与恢复、撤销后的 effective 失效。
 - 历史授权阻止数据源物理删除。
 - 当前指针复合外键拒绝跨用户/跨数据源错配。
 - 可控制交错的两个并发创建只有一个当前授权（H2 和 MySQL 均通过）。
@@ -94,6 +98,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-v12-step2-m
 - 历史 Token 保持 ADMIN、既有软删除/归档行为不变；本步不增加 token 字段，也不改变 Token 数据面行为。
 - 不自动创建/启用授权；写入授权必须走 ADMIN 接口并完成真实表校验。
 - 当前版本仍为 v1.1.0；Step 2 不具备独立发布条件。
+- V7 的 CHECK 仅做 `allow_table_info = TRUE OR allowed_operations_json <> '[]'` 字面保护；不解析 JSON，不证明操作列表合法、无重复、顺序正确或为数据源子集。JSON/操作/表集合语义由服务端严格校验，文档不把该 CHECK 夸大为语义约束。
 
 ## 5. 并发、锁和元数据边界
 
@@ -119,6 +124,7 @@ data_source（需要时）
 - `docs/openapi.yaml` 版本：`1.2.0-step2`。
 - 解析检查：45 paths、61 operations、operationId 唯一 61 个；无重复。
 - 新增已实现接口：数据源能力字段、4 个授权接口（列表/创建/详情/编辑）与撤销、授权请求/响应 schema。
+- OpenAPI 已同步：更新能力省略/null 保留、显式 []/false 收缩；effective 失效条件；当前指针复合外键/锁语义仍按 Step 1 合同。
 - 未提前加入：`/api/me/**`、`/api/v1/table-info`；OpenAPI 中这两个未来接口均不存在。
 - OpenAPI 描述明确说明 Step 2 未实现 Token 关联/失效和 table-info 执行。
 
@@ -127,8 +133,8 @@ data_source（需要时）
 - 标准 `mvn package` 在 repackage 阶段失败：`backend/target/ai-ingest-gateway-1.1.0.jar` 被一个在 Step 2 开始前已存在的 `java` 进程（PID 33308，启动时间 2026-12-23 10:49）锁定；未停止该进程，也未修改服务器配置。
 - 为避免影响运行进程，复制当前 `backend` 源码到临时目录（不复制 `target`）后执行 `mvnw.cmd -q -DskipTests package`，结果退出码 0。
   - 临时产物：`ai-ingest-gateway-1.1.0.jar`
-  - 大小：31,421,664 bytes
-  - SHA-256：`C2A14D709C6218FED0DB00B97FB1899663CD8506B54B66350FF6E4C788B50432`
+  - 大小：31,422,304 bytes
+  - SHA-256：`E2D6CA15E86577CB10ACFC673304C1615373A865918D3506CA93F5E685634146`
 - 该打包问题不是代码编译失败；后续 review/部署前需在运行进程停用或允许的维护窗口重新执行标准打包。未触碰/停止现有服务。
 
 ## 7. 已知问题与未验证项

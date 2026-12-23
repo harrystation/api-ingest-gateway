@@ -353,7 +353,7 @@ paths:
       operationId: getAdminUserDataSourceGrants
       tags: [DataSourceGrants]
       summary: List a user's data source grants
-      description: Default status is active. Effective operations/table-info are saved grant values intersected with the current data source limits; revoked history is returned when requested.
+      description: Default status is active. Effective operations/table-info are only nonzero when the grant is unrevoked, current, the target user is enabled and the data source is enabled; otherwise they are empty/false. Saved grant values are always returned. Revoked history is returned when requested.
       security:
         - adminBearer: []
       parameters:
@@ -463,7 +463,7 @@ paths:
       operationId: putAdminDataSourceGrant
       tags: [DataSourceGrants]
       summary: Edit a current grant
-      description: user/dataSource are immutable; the current version is required. Success increments version; token linkage/invalidation is deliberately not implemented until Step 3 (no Token owner/grant columns exist in Step 2).
+      description: user/dataSource are immutable; the current version is required. Omitted/null capability fields preserve existing values; explicit []/false shrink. The merged configuration is validated inside the transaction against the locked current grant and data source. Success increments version; token linkage/invalidation is deliberately not implemented until Step 3.
       security:
         - adminBearer: []
       requestBody:
@@ -3033,12 +3033,14 @@ components:
             $ref: '#/components/schemas/TableIdentity'
         allowedOperations:
           type: array
+          nullable: true
           items:
             $ref: '#/components/schemas/DataOperation'
-          description: Omitted means empty; at least one of CRUD or table-info is required.
+          description: Omitted or null preserves the existing CRUD set; explicit [] clears it. The merged final configuration must retain at least one capability.
         allowTableInfo:
           type: boolean
-          description: Omitted means false; at least one of CRUD or table-info is required.
+          nullable: true
+          description: Omitted or null preserves the existing value; explicit false closes table-info. The merged final configuration must retain at least one capability.
         version:
           type: integer
           format: int64
@@ -3096,10 +3098,10 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/DataOperation'
-          description: Saved grant operations intersected with the current data source CRUD limit.
+          description: Empty when the grant is revoked/not current, or the target user or data source is disabled; otherwise saved grant operations intersected with the current data source CRUD limit.
         effectiveAllowTableInfo:
           type: boolean
-          description: Saved grant table-info intersected with the current data source table-info switch.
+          description: False when the grant is revoked/not current, or the target user or data source is disabled; otherwise saved grant table-info intersected with the current data source table-info switch.
         version:
           type: integer
           format: int64

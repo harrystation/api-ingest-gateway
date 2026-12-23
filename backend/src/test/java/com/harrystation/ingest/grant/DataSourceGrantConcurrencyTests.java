@@ -27,6 +27,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -178,6 +179,70 @@ class DataSourceGrantConcurrencyTests {
     }
 
     @Test
+    void omittedUpdateCannotMergeStaleOriginalAfterConcurrentEdit() throws Exception {
+        Fixture fixture = fixture(true);
+        DataSourceGrantResponse grant = grantService.create(
+            fixture.user.id(),
+            new DataSourceGrantCreateRequest(
+                fixture.dataSourceId,
+                List.of(new TableIdentity(null, "GRANT_A", "ITEM")),
+                List.of(DataOperation.SELECT),
+                true));
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicInteger validatorCalls = new AtomicInteger();
+        doAnswer(invocation -> {
+            if (validatorCalls.incrementAndGet() == 1) {
+                entered.countDown();
+                assertTrue(release.await(5, TimeUnit.SECONDS));
+            }
+            return invocation.callRealMethod();
+        }).when(tableValidator).resolveAndNormalize(any(), anyList());
+
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            Future<DataSourceGrantResponse> staleOmittedUpdate = executor.submit(() -> grantService.update(
+                Long.parseLong(grant.id()),
+                new DataSourceGrantUpdateRequest(
+                    List.of(new TableIdentity(null, "GRANT_A", "ITEM")),
+                    null,
+                    null,
+                    0L)));
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+            DataSourceGrantResponse winner = grantService.update(
+                Long.parseLong(grant.id()),
+                new DataSourceGrantUpdateRequest(
+                    List.of(new TableIdentity(null, "GRANT_A", "ITEM")),
+                    List.of(DataOperation.SELECT),
+                    false,
+                    0L));
+            assertEquals(1L, winner.version());
+            release.countDown();
+            ApiException error = assertThrows(
+                ApiException.class,
+                () -> {
+                    try {
+                        staleOmittedUpdate.get(10, TimeUnit.SECONDS);
+                    } catch (java.util.concurrent.ExecutionException ex) {
+                        if (ex.getCause() instanceof RuntimeException runtime) {
+                            throw runtime;
+                        }
+                        throw new RuntimeException(ex.getCause());
+                    }
+                });
+            assertEquals("VERSION_CONFLICT", error.getCode());
+            assertEquals(1L, jdbcTemplate.queryForObject(
+                "SELECT version FROM data_source_grant WHERE id = ?", Long.class, Long.parseLong(grant.id())));
+            assertEquals(false, jdbcTemplate.queryForObject(
+                "SELECT allow_table_info FROM data_source_grant WHERE id = ?",
+                Boolean.class, Long.parseLong(grant.id())));
+        } finally {
+            release.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
     void metadataValidationIsOutsideRowLocksAndStaleSnapshotIsRejected() throws Exception {
         Fixture fixture = fixture();
         CountDownLatch entered = new CountDownLatch(1);
@@ -231,6 +296,10 @@ class DataSourceGrantConcurrencyTests {
     }
 
     private Fixture fixture() throws Exception {
+        return fixture(false);
+    }
+
+    private Fixture fixture(boolean allowTableInfo) throws Exception {
         String suffix = suffix();
         String url = "jdbc:h2:mem:grant_conc_" + suffix + ";MODE=MySQL;DB_CLOSE_DELAY=-1";
         try (Connection connection = DriverManager.getConnection(url, "sa", "");
@@ -254,7 +323,7 @@ class DataSourceGrantConcurrencyTests {
             null,
             true,
             List.of(DataOperation.SELECT),
-            false));
+            allowTableInfo));
         UserRecord user = userService.create(
             "grant-conc-user-" + suffix, "Password123!", "USER", true);
         return new Fixture(Long.parseLong(dataSource.id()), user);

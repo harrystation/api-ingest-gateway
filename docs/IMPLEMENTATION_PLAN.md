@@ -137,13 +137,14 @@ Step 2 管理接口：[docs/DRIVER_DATASOURCE_API.md](DRIVER_DATASOURCE_API.md)
 - 本版 baseline 的 V1.1 验收记录为 229 项后端测试；V1.2 需保持 V1.1 回归通过并补充新测试。
 - Step 1 review 通过后的三个契约细节已补入：创建时 `allowTableInfo` 省略默认 false、更新省略保留原值；table-info 的 DDL 回退不得掩盖超时/取消/连接中断，整个响应受大小预算；表权限在物理身份规范化后求交，不直接比较原始 JSON/字符串。
 - Step 2 的实施边界：数据源能力字段和授权版本/撤销状态本步落库；授权编辑对关联 Token 的失效、Token 绑定授权版本和全部数据面拦截在后续步骤接入，不能把该后续行为标为本步验收。
-- Step 2 验证结果：H2 245 项通过（V1.1 229 + 新增 16；0 失败/错误）；真实 MySQL 8.3.0 的 V6→V7 迁移和 `MySqlGrantIT` 2 项通过；OpenAPI 45 paths / 61 唯一 operationId；临时目录打包成功。详见 [V1_2_STEP2_ACCEPTANCE.md](V1_2_STEP2_ACCEPTANCE.md)。
+- Step 2 验证结果：H2 249 项通过（V1.1 229 + 新增 20；0 失败/错误）；真实 MySQL 8.3.0 的 V6→V7 迁移和 `MySqlGrantIT` 3 项通过；OpenAPI 45 paths / 61 唯一 operationId；临时目录打包成功。详见 [V1_2_STEP2_ACCEPTANCE.md](V1_2_STEP2_ACCEPTANCE.md)。
+- Step 2 review 修复：授权更新省略/null 能力字段保留原值、显式空/false 才收缩；事务内按锁定授权合并并重查版本；effective 在授权撤销/非当前/用户停用/数据源停用时为空；数据源删除后并发插入映射为 409 `DATASOURCE_IN_USE`。测试见 Step 2 验收记录。
 
 ### Step 1 文档
 
 - [V1_2_AUTHORIZATION_DESIGN.md](V1_2_AUTHORIZATION_DESIGN.md)：现状与缺口、角色/页面权限、三层权限（含独立 `allowTableInfo`）、授权生命周期、Token 归属、数据库增量（含当前指针复合外键）、锁外元数据校验与锁/版本矩阵、table-info 执行链、审计、页面、兼容与非目标。
 - [V1_2_AUTHORIZATION_API.md](V1_2_AUTHORIZATION_API.md)：ADMIN 授权接口、USER 自助接口、管理端 Token 调整、独立 table-info 接口/DDL/样本/最终权限、错误码、分页/版本、审计和兼容。
-- [V1_2_AUTHORIZATION_ACCEPTANCE_PLAN.md](V1_2_AUTHORIZATION_ACCEPTANCE_PLAN.md)：52 项完整验收矩阵、H2/MySQL/浏览器层次、迁移、并发和回归出口；含 table-info、历史默认值、复合外键、锁/版本和重查场景。
+- [V1_2_AUTHORIZATION_ACCEPTANCE_PLAN.md](V1_2_AUTHORIZATION_ACCEPTANCE_PLAN.md)：55 项完整验收矩阵、H2/MySQL/浏览器层次、迁移、并发和回归出口；含 table-info、历史默认值、复合外键、锁/版本和重查场景。
 - [V1_2_STEP2_ACCEPTANCE.md](V1_2_STEP2_ACCEPTANCE.md)：Step 2 实际测试结果、V7/MySQL 迁移、锁/版本、安全边界、打包结果和未验证项。
 
 Step 1 的设计/契约已通过 review；8 个原确认项按用户答复冻结，见设计文档第 13 节，不再等待逐项确认。Step 2 已完成并等待 review；当前只等待 Step 2 的 review，不进入第 3/4 步，不部署。

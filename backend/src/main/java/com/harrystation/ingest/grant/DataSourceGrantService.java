@@ -89,7 +89,7 @@ public class DataSourceGrantService {
         UserRecord user = requireUser(userId);
         requireTargetUser(user);
         DataSourceRecord dataSourceSnapshot = requireEnabledDataSource(request.dataSourceId());
-        GrantConfig config = validateConfig(
+        GrantConfig config = validateCreateConfig(
             request.allowedTables(),
             request.allowedOperations(),
             request.allowTableInfo(),
@@ -157,13 +157,11 @@ public class DataSourceGrantService {
         }
         requireCurrentGrant(existing);
         DataSourceRecord dataSourceSnapshot = requireEnabledDataSource(existing.dataSourceId());
-        GrantConfig config = validateConfig(
-            request.allowedTables(),
-            request.allowedOperations(),
-            request.allowTableInfo(),
-            dataSourceSnapshot);
+        if (request.allowedTables() == null || request.allowedTables().isEmpty()) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "至少授权一张表");
+        }
         List<TableIdentity> normalizedTables = tableValidator.resolveAndNormalize(
-            dataSourceSnapshot, config.requestedTables());
+            dataSourceSnapshot, request.allowedTables());
 
         return transactionTemplate.execute(status -> {
             DataSourceRecord dataSource = dataSourceRepository.findByIdForUpdate(dataSourceSnapshot.id())
@@ -190,11 +188,18 @@ public class DataSourceGrantService {
             if (locked.version() != request.version()) {
                 throw new ApiException(HttpStatus.CONFLICT, "VERSION_CONFLICT", "授权已被其他操作修改，请刷新后重试");
             }
+            List<DataOperation> mergedOperations = request.allowedOperations() == null
+                ? codec.readOperations(locked.allowedOperationsJson())
+                : normalizeOperations(request.allowedOperations());
+            boolean mergedAllowTableInfo = request.allowTableInfo() == null
+                ? locked.allowTableInfo()
+                : request.allowTableInfo();
+            validateCapabilities(mergedOperations, mergedAllowTableInfo, dataSource);
             int updated = repository.update(
                 id,
                 codec.writeTables(normalizedTables),
-                codec.writeOperations(config.allowedOperations()),
-                config.allowTableInfo(),
+                codec.writeOperations(mergedOperations),
+                mergedAllowTableInfo,
                 request.version());
             if (updated == 0) {
                 throw new ApiException(HttpStatus.CONFLICT, "VERSION_CONFLICT", "授权已被其他操作修改，请刷新后重试");
@@ -257,7 +262,7 @@ public class DataSourceGrantService {
         });
     }
 
-    private GrantConfig validateConfig(
+    private GrantConfig validateCreateConfig(
         List<TableIdentity> allowedTables,
         List<DataOperation> rawOperations,
         Boolean rawAllowTableInfo,
@@ -268,6 +273,15 @@ public class DataSourceGrantService {
         }
         List<DataOperation> operations = normalizeOperations(rawOperations);
         boolean allowTableInfo = Boolean.TRUE.equals(rawAllowTableInfo);
+        validateCapabilities(operations, allowTableInfo, dataSource);
+        return new GrantConfig(allowedTables, operations, allowTableInfo);
+    }
+
+    private static void validateCapabilities(
+        List<DataOperation> operations,
+        boolean allowTableInfo,
+        DataSourceRecord dataSource
+    ) {
         if (operations.isEmpty() && !allowTableInfo) {
             throw new ApiException(
                 HttpStatus.BAD_REQUEST,
@@ -286,7 +300,6 @@ public class DataSourceGrantService {
                 "VALIDATION_ERROR",
                 "数据源未允许查看表结构");
         }
-        return new GrantConfig(allowedTables, operations, allowTableInfo);
     }
 
     private static List<DataOperation> normalizeOperations(List<DataOperation> rawOperations) {
@@ -323,10 +336,16 @@ public class DataSourceGrantService {
     ) {
         List<TableIdentity> tables = codec.readTables(grant.allowedTablesJson());
         List<DataOperation> operations = codec.readOperations(grant.allowedOperationsJson());
+        boolean current = repository.findCurrentGrantId(grant.userId(), grant.dataSourceId())
+            .map(currentId -> currentId == grant.id())
+            .orElse(false);
+        boolean active = !grant.revoked() && current && user.enabled() && dataSource.enabled();
         List<DataOperation> effective = new ArrayList<>();
-        for (DataOperation operation : operations) {
-            if (dataSource.allowedOperations().contains(operation)) {
-                effective.add(operation);
+        if (active) {
+            for (DataOperation operation : operations) {
+                if (dataSource.allowedOperations().contains(operation)) {
+                    effective.add(operation);
+                }
             }
         }
         return new DataSourceGrantResponse(
@@ -340,7 +359,7 @@ public class DataSourceGrantService {
             operations,
             grant.allowTableInfo(),
             effective,
-            grant.allowTableInfo() && dataSource.allowTableInfo(),
+            active && grant.allowTableInfo() && dataSource.allowTableInfo(),
             grant.version(),
             grant.revoked(),
             grant.revokedAt(),

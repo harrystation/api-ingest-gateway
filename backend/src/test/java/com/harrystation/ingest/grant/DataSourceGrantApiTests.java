@@ -475,6 +475,184 @@ class DataSourceGrantApiTests {
     }
 
     @Test
+    void updateOmittedFieldsPreserveWhileExplicitValuesShrink() throws Exception {
+        Target target = createTarget();
+        DataSourceResponse dataSource = createDataSource(
+            target, List.of(DataOperation.INSERT, DataOperation.SELECT), true);
+        UserRecord user = createUser("grant-omit-", "USER", true);
+        MvcResult created = mockMvc.perform(post(grantPath(user.id()))
+                .header("Authorization", bearer())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(grantBody(
+                    dataSource.id(),
+                    List.of(table("GRANT_A", "ITEM")),
+                    List.of("INSERT", "SELECT"),
+                    true))))
+            .andExpect(status().isOk())
+            .andReturn();
+        long grantId = objectMapper.readTree(created.getResponse().getContentAsString()).get("id").asLong();
+
+        Map<String, Object> omitBoth = new LinkedHashMap<>();
+        omitBoth.put("allowedTables", List.of(table("GRANT_A", "ITEM")));
+        omitBoth.put("version", 0);
+        mockMvc.perform(put("/api/admin/data-source-grants/" + grantId)
+                .header("Authorization", bearer())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(omitBoth)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.allowedOperations.length()").value(2))
+            .andExpect(jsonPath("$.allowTableInfo").value(true))
+            .andExpect(jsonPath("$.version").value(1));
+
+        Map<String, Object> explicitNull = new LinkedHashMap<>();
+        explicitNull.put("allowedTables", List.of(table("GRANT_A", "ITEM")));
+        explicitNull.put("allowedOperations", null);
+        explicitNull.put("allowTableInfo", null);
+        explicitNull.put("version", 1);
+        mockMvc.perform(put("/api/admin/data-source-grants/" + grantId)
+                .header("Authorization", bearer())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(explicitNull)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.allowedOperations.length()").value(2))
+            .andExpect(jsonPath("$.allowTableInfo").value(true))
+            .andExpect(jsonPath("$.version").value(2));
+
+        Map<String, Object> explicitFalse = new LinkedHashMap<>();
+        explicitFalse.put("allowedTables", List.of(table("GRANT_A", "ITEM")));
+        explicitFalse.put("allowTableInfo", false);
+        explicitFalse.put("version", 2);
+        mockMvc.perform(put("/api/admin/data-source-grants/" + grantId)
+                .header("Authorization", bearer())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(explicitFalse)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.allowedOperations.length()").value(2))
+            .andExpect(jsonPath("$.allowTableInfo").value(false))
+            .andExpect(jsonPath("$.version").value(3));
+
+        Map<String, Object> emptyCrud = new LinkedHashMap<>();
+        emptyCrud.put("allowedTables", List.of(table("GRANT_A", "ITEM")));
+        emptyCrud.put("allowedOperations", List.of());
+        emptyCrud.put("allowTableInfo", true);
+        emptyCrud.put("version", 3);
+        mockMvc.perform(put("/api/admin/data-source-grants/" + grantId)
+                .header("Authorization", bearer())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(emptyCrud)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.allowedOperations.length()").value(0))
+            .andExpect(jsonPath("$.allowTableInfo").value(true))
+            .andExpect(jsonPath("$.version").value(4));
+
+        int successAuditsBefore = count(
+            "SELECT COUNT(*) FROM admin_audit_log WHERE action = ? AND object_id = ? AND result = ?",
+            "DATA_SOURCE_GRANT_UPDATE", Long.toString(grantId), "SUCCESS");
+        Map<String, Object> noAbility = new LinkedHashMap<>();
+        noAbility.put("allowedTables", List.of(table("GRANT_A", "ITEM")));
+        noAbility.put("allowedOperations", List.of());
+        noAbility.put("allowTableInfo", false);
+        noAbility.put("version", 4);
+        mockMvc.perform(put("/api/admin/data-source-grants/" + grantId)
+                .header("Authorization", bearer())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(noAbility)))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.code").value("VALIDATION_ERROR"));
+        assertEquals(4L, jdbcTemplate.queryForObject(
+            "SELECT version FROM data_source_grant WHERE id = ?", Long.class, grantId));
+        assertEquals(successAuditsBefore, count(
+            "SELECT COUNT(*) FROM admin_audit_log WHERE action = ? AND object_id = ? AND result = ?",
+            "DATA_SOURCE_GRANT_UPDATE", Long.toString(grantId), "SUCCESS"));
+    }
+
+    @Test
+    void effectiveCapabilitiesRequireActiveCurrentGrantAndEnabledOwnerAndDataSource() throws Exception {
+        Target target = createTarget();
+        DataSourceResponse dataSource = createDataSource(
+            target, List.of(DataOperation.SELECT, DataOperation.INSERT), true);
+        UserRecord user = createUser("grant-effective-active-", "USER", true);
+        UserRecord admin = userRepository.findByUsername("admin").orElseThrow();
+        MvcResult created = mockMvc.perform(post(grantPath(user.id()))
+                .header("Authorization", bearer())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(grantBody(
+                    dataSource.id(), List.of(table("GRANT_A", "ITEM")), List.of("SELECT"), true))))
+            .andExpect(status().isOk())
+            .andReturn();
+        long grantId = objectMapper.readTree(created.getResponse().getContentAsString()).get("id").asLong();
+
+        mockMvc.perform(get("/api/admin/data-source-grants/" + grantId)
+                .header("Authorization", bearer()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.effectiveAllowedOperations[0]").value("SELECT"))
+            .andExpect(jsonPath("$.effectiveAllowTableInfo").value(true));
+
+        userService.update(user.id(), "USER", false, admin.id());
+        mockMvc.perform(get("/api/admin/data-source-grants/" + grantId)
+                .header("Authorization", bearer()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.allowedOperations[0]").value("SELECT"))
+            .andExpect(jsonPath("$.allowTableInfo").value(true))
+            .andExpect(jsonPath("$.effectiveAllowedOperations.length()").value(0))
+            .andExpect(jsonPath("$.effectiveAllowTableInfo").value(false))
+            .andExpect(jsonPath("$.revoked").value(false));
+        userService.update(user.id(), "USER", true, admin.id());
+        mockMvc.perform(get("/api/admin/data-source-grants/" + grantId)
+                .header("Authorization", bearer()))
+            .andExpect(jsonPath("$.effectiveAllowedOperations[0]").value("SELECT"))
+            .andExpect(jsonPath("$.effectiveAllowTableInfo").value(true));
+
+        dataSourceService.update(Long.parseLong(dataSource.id()), new DataSourceRequest(
+            null, null, null, null, null, null, 0L, null, null, null, null, null, null, false));
+        mockMvc.perform(get("/api/admin/data-source-grants/" + grantId)
+                .header("Authorization", bearer()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.dataSourceEnabled").value(false))
+            .andExpect(jsonPath("$.allowedOperations[0]").value("SELECT"))
+            .andExpect(jsonPath("$.allowTableInfo").value(true))
+            .andExpect(jsonPath("$.effectiveAllowedOperations.length()").value(0))
+            .andExpect(jsonPath("$.effectiveAllowTableInfo").value(false));
+        dataSourceService.update(Long.parseLong(dataSource.id()), new DataSourceRequest(
+            null, null, null, null, null, null, 1L, null, null, null, null, null, null, true));
+        mockMvc.perform(get("/api/admin/data-source-grants/" + grantId)
+                .header("Authorization", bearer()))
+            .andExpect(jsonPath("$.effectiveAllowedOperations[0]").value("SELECT"))
+            .andExpect(jsonPath("$.effectiveAllowTableInfo").value(true));
+
+        mockMvc.perform(post("/api/admin/data-source-grants/" + grantId + "/revoke")
+                .header("Authorization", bearer())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"version\":0}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.effectiveAllowedOperations.length()").value(0))
+            .andExpect(jsonPath("$.effectiveAllowTableInfo").value(false));
+
+        DataSourceResponse otherDataSource = createDataSource(
+            target, List.of(DataOperation.SELECT), true);
+        UserRecord otherUser = createUser("grant-not-current-", "USER", true);
+        MvcResult otherCreated = mockMvc.perform(post(grantPath(otherUser.id()))
+                .header("Authorization", bearer())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(grantBody(
+                    otherDataSource.id(), List.of(table("GRANT_A", "ITEM")), List.of("SELECT"), true))))
+            .andExpect(status().isOk())
+            .andReturn();
+        long otherGrantId = objectMapper.readTree(otherCreated.getResponse().getContentAsString())
+            .get("id").asLong();
+        jdbcTemplate.update("DELETE FROM data_source_grant_current WHERE user_id = ? AND data_source_id = ?",
+            otherUser.id(), Long.parseLong(otherDataSource.id()));
+        mockMvc.perform(get("/api/admin/data-source-grants/" + otherGrantId)
+                .header("Authorization", bearer()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.revoked").value(false))
+            .andExpect(jsonPath("$.allowedOperations[0]").value("SELECT"))
+            .andExpect(jsonPath("$.allowTableInfo").value(true))
+            .andExpect(jsonPath("$.effectiveAllowedOperations.length()").value(0))
+            .andExpect(jsonPath("$.effectiveAllowTableInfo").value(false));
+    }
+
+    @Test
     void listPaginationAndStatusAreStable() throws Exception {
         Target target = createTarget();
         DataSourceResponse ds1 = createDataSource(target, List.of(DataOperation.SELECT), false);

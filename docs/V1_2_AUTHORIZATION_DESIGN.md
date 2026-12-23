@@ -180,6 +180,8 @@ effectiveTableInfo
 
 - 只有当前有效授权可编辑；通过版本号做乐观检查，版本不匹配返回 409 `VERSION_CONFLICT`。
 - 只能修改表集合、CRUD 操作集合和 `allowTableInfo`；用户、数据源不变；修改后仍必须至少有一项能力。
+- 编辑能力字段是补丁语义：省略/JSON null 的 `allowedOperations` 保留现有 CRUD 集合，显式 `[]` 清空；省略/JSON null 的 `allowTableInfo` 保留现有值，显式 false 关闭。最终配置在事务内与锁定的当前授权合并后，再检查至少一项能力和数据源上限；不能用事务外读取的过期原值覆盖新版本。
+- 响应中的 `effectiveAllowedOperations`/`effectiveAllowTableInfo` 只有在授权未撤销、是当前指针、目标用户启用、数据源启用时才按“保存值 ∩ 数据源当前上限”计算；否则返回 `[]`/false。保存的 `allowedOperations`/`allowTableInfo` 始终原样返回。
 - 编辑成功时，**该授权关联的所有用户 Token 在同一事务内失效**。首版规则是直接撤销这些 Token（`revoked_at`），不保留“改回原范围/重新开启 tableInfo 后恢复旧 Token”的语义；用户需要重新创建 Token。**Step 2 尚未创建 V8 Token 关联字段，因此本步只递增授权版本并写审计，不执行 Token 失效；该行为在 Step 3/4 随 Token 关联和运行时拦截完整接入，不能标为 Step 2 已验收。**
 - 编辑失败（例如表验证失败、操作超出数据源上限）必须整体回滚，不留下成功审计或部分改动。
 - 页面必须在保存前提示“将使该授权下所有现有 Token 失效”。
@@ -209,6 +211,7 @@ effectiveTableInfo
 - 数据源停用沿用现有行为：请求失败、队列取消、连接池退役；不自动改写授权或 Token 行。重新启用后，在授权和数据源上限仍满足时恢复调用。
 - 数据源操作上限及 `allowTableInfo` 调整是数据源的全局能力变化，不等同于撤销用户授权。旧 Token/旧 API Key 立即按新的 CRUD 上限/tableInfo 开关执行；不静默修改用户授权内容。
 - 数据源物理删除继续受现有引用检查约束；新增 `data_source_grant` 历史/当前授权引用和外键。存在任何授权（含已撤销历史）或 Token/API Key 引用时，数据源不能删除，返回 `DATASOURCE_IN_USE`；管理员使用停用而非删除。数据源删除不级联删除授权/Token。
+- 引用检查之后、DELETE 之前若有并发 Token/授权插入，外键继续保护数据；删除操作必须把该数据库竞争映射为 409 `DATASOURCE_IN_USE`（Step 2 已补映射和受控测试），不能变成 500 或静默成功。
 
 ### 5.7 在途请求
 
@@ -273,6 +276,7 @@ allow_table_info         BOOLEAN NOT NULL DEFAULT FALSE
 ```
 
 - 迁移回填 `allowed_operations_json` 为 `["INSERT","SELECT","UPDATE","DELETE"]`；`allow_table_info` 回填/默认为 **false**。
+- V7 的 `CHECK` 只做 `allow_table_info = TRUE OR allowed_operations_json <> '[]'` 字面保护，不解析 JSON、不验证枚举/重复/顺序/子集；它不能替代应用层严格校验，文档不把该 CHECK 描述成语义校验。
 - 现有 `version` 继续用于数据源乐观锁，不新增第二个数据源版本。
 - API 请求/响应新增 `allowedOperations`、`allowTableInfo`；详见 API 契约。
 - 新建未提供 `allowedOperations` 时默认全部四种，`allowTableInfo` 默认 false；CRUD 集合与 `allowTableInfo` 至少一项必须为真，否则 400。
@@ -295,7 +299,7 @@ updated_at              TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 - 创建/更新时间是实体字段；操作者、来源 IP、traceId 由同事务写入 `admin_audit_log`，不重复伪造“创建人”列。
 - 历史行永不物理删除；重新授权产生新行。
 - `user_id`/`data_source_id` 在授权生命周期中不变；编辑只改表、CRUD 操作、`allow_table_info` 并递增版本。
-- 至少一项能力：`allowed_operations_json` 非空或 `allow_table_info=true`；应用校验，H2/MySQL 验收覆盖。
+- 至少一项能力：`allowed_operations_json` 非空或 `allow_table_info=true`；应用校验，H2/MySQL 验收覆盖。数据库 `CHECK (allow_table_info = TRUE OR allowed_operations_json <> '[]')` 只是基础字面约束，不解析/不保证 JSON 合法性、枚举、重复值、顺序或子集关系；这些仍由服务端严格校验。
 - 索引：`(user_id, revoked_at)`、`(data_source_id, revoked_at)`；当前指针表见下。
 - `(id, user_id, data_source_id)` 建立唯一索引，供 Token 复合外键和当前指针复合外键使用。
 

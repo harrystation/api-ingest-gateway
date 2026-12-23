@@ -84,6 +84,9 @@
 | 50 | 数据源能力字段省略/保留契约 | 创建省略 `allowTableInfo` 为 false、省略 CRUD 默认四项；更新省略字段保留原值；显式 `[]`/false 才清空/关闭；显式 null 不等于空/关闭；两者都无能力 400 | H2、MySQL |
 | 51 | DDL 回退与整体响应预算 | 目标方言不支持/无结果才降级 `JDBC_METADATA`/`NONE`；超时、查询取消、连接中断/断开、权限/目标错误不得被回退掩盖；列+主键+DDL+样本+权限整体受响应大小预算，不截断成伪成功 DDL | H2、MySQL、故障注入 |
 | 52 | 物理身份后表权限交集 | 授权表与 Token 表先经 `PhysicalTableResolver` 规范化到真实 `PhysicalTableKey`，再求交集；原始 JSON/字符串不相等但物理身份相同的表可正确相交，同名跨 schema/大小写不误相交 | H2、MySQL |
+| 53 | 授权更新能力补丁语义 | 更新省略/null `allowedOperations` 保留现有 CRUD、省略/null `allowTableInfo` 保留原值；显式 `[]` 清空、显式 false 关闭；最终配置在事务内与锁定授权合并后校验至少一项和数据源上限；过期版本不能覆盖；全清空 400 不改版本/不写成功审计 | H2、MySQL |
+| 54 | 失效授权 effective 返回 | 已撤销、非当前指针、目标用户停用或数据源停用时 `effectiveAllowedOperations=[]`/`effectiveAllowTableInfo=false`；保存值仍返回；用户/数据源重新启用后恢复按当前交集计算；不同时以响应字段替代鉴权 | H2、MySQL |
+| 55 | 数据源删除与授权插入竞争 | 引用检查之后并发插入授权时外键保护数据；DELETE 映射为 409 `DATASOURCE_IN_USE`，不返回 500 或静默成功；授权/当前指针保留 | H2、MySQL |
 
 ## 3. 复用已有测试与需要的实现测试
 
