@@ -20,7 +20,7 @@ $mvnw = Join-Path $backend 'mvnw.cmd'
 if (-not (Test-Path -LiteralPath $mvnw)) {
     throw "Maven wrapper not found under $backend"
 }
-$jar = Join-Path $backend 'target\ai-ingest-gateway-0.0.1-SNAPSHOT.jar'
+$jar = Join-Path $backend 'target\ai-ingest-gateway-1.0.0.jar'
 $config = Get-Content -LiteralPath $ConfigPath -Raw | ConvertFrom-Json
 if (-not ([string]$config.host) -or -not ([string]$config.port) `
         -or -not ([string]$config.username) -or -not ([string]$config.password)) {

@@ -10,9 +10,9 @@
 	</parent>
 	<groupId>com.harrystation</groupId>
 	<artifactId>ai-ingest-gateway</artifactId>
-	<version>0.0.1-SNAPSHOT</version>
-	<name>ai-ingest-gateway</name>
-	<description>HTTP ingest gateway for AI workflows</description>
+	<version>1.0.0</version>
+	<name>API Data Gateway</name>
+	<description>Authenticated JSON JDBC CRUD gateway</description>
 	<url/>
 	<licenses>
 		<license/>

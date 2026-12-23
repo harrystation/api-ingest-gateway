@@ -10,7 +10,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $backend = Join-Path $repoRoot 'backend'
-$jar = Join-Path $backend 'target\ai-ingest-gateway-0.0.1-SNAPSHOT.jar'
+$jar = Join-Path $backend 'target\ai-ingest-gateway-1.0.0.jar'
 if (-not (Test-Path -LiteralPath $jar)) { throw "Backend jar not found: $jar" }
 if (-not (Get-Command $NodePath -ErrorAction SilentlyContinue)) { throw "Node executable not found: $NodePath" }
 $java = Join-Path $env:JAVA_HOME 'bin\java.exe'

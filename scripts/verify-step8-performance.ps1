@@ -11,7 +11,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $backend = Join-Path $repoRoot 'backend'
-$jar = Join-Path $backend 'target\ai-ingest-gateway-0.0.1-SNAPSHOT.jar'
+$jar = Join-Path $backend 'target\ai-ingest-gateway-1.0.0.jar'
 if (-not (Test-Path -LiteralPath $jar)) {
     throw "Backend jar not found: $jar. Run mvnw -DskipTests package first."
 }

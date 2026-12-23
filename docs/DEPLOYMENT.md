@@ -46,7 +46,7 @@
 
 ```powershell
 # 示例；生产应由服务管理器注入密钥并启动
-java -jar ai-ingest-gateway-0.0.1-SNAPSHOT.jar
+java -jar ai-ingest-gateway-1.0.0.jar
 ```
 
 - 本地启动后的管理端入口：`http://127.0.0.1:3316/`。
