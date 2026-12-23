@@ -1,8 +1,8 @@
 # V1.2 用户数据源授权接口契约
 
-状态：**Step 1 冻结稿（设计评审中，尚未实现）**。本文件定义 V1.2 新增/调整接口；没有生成 OpenAPI 代码或实现。
+状态：**Step 1 review 修复稿（尚未实现）**。在 `6ae8609` 的基础上补齐 `allowTableInfo`、`POST /api/v1/table-info`、DDL/样本/最终有效权限、当前授权指针复合约束和锁/版本规则；没有生成 OpenAPI 代码或实现。
 
-基线：`7538e7f`（v1.1.0）。路径、字段和错误码以本文件为准；第 13 节列出需要 review 确认的设计选择。
+基线：`7538e7f`（v1.1.0）。路径、字段和错误码以本文件为准；设计文档第 13 节列出已确认的 8 项与本次 review 修复冻结项。
 
 ## 1. 通用约定
 
@@ -14,8 +14,9 @@
 | `/api/me/**` | USER 的 Bearer access JWT | USER（设计默认） | 必须 `mustChangePassword=false`；ADMIN 返回 403 `FORBIDDEN` |
 | `/api/auth/login`、`/refresh`、`/logout`、`/register`、`/public-config` | 公开/refresh cookie | — | 保持 V1.1 行为 |
 | `/api/auth/me`、`/api/auth/change-password` | 任意已登录用户 | ADMIN/USER | 保持 V1.1 行为 |
-| `/api/v1/data` | 机器 Token（`Authorization: Bearer igt_...`） | — | 不接受管理 JWT；继续执行数据面权限检查 |
-| `/api/insert` | 旧 API Key（`X-API-Key`） | — | 旧数值错误合同；仅 INSERT |
+| `/api/v1/data` | 机器 Token（`Authorization: Bearer igt_...`） | — | 不接受管理 JWT；继续执行数据面 CRUD 权限检查 |
+| `/api/v1/table-info` | 机器 Token（`Authorization: Bearer igt_...`） | — | 不接受管理 JWT/旧 API Key；独立的 `allowTableInfo`；可返回结构/DDL/最多 10 行样本/最终有效权限 |
+| `/api/insert` | 旧 API Key（`X-API-Key`） | — | 旧数值错误合同；仅 INSERT；不获得 table-info |
 
 - `userId`/`ownerUserId` 等身份字段只能从服务端会话或已有 Token 归属取得；请求体里出现归属字段按非法请求处理。
 - `X-User-Id`、query 中的 `userId` 等请求参数不作为身份来源。
@@ -41,6 +42,8 @@
 - 旧 `/api/insert` 继续使用 `{code:<HTTP status>, message:...}` 数值合同，不套用本文件的新错误结构。
 - 不新增泛化的 `GRANT_REQUIRED`/`GRANT_TABLE_NOT_ALLOWED` 等重复含义码：用户侧无授权、表/操作/数据源越界统一使用 403 `FORBIDDEN`；授权不存在/其他用户 Token 统一使用 404 `NOT_FOUND`。新增 `GRANT_REVOKED` 仅表示“对已撤销授权做编辑/撤销”。
 - 配置校验类请求（ADMIN 创建/编辑授权、管理员 Token、旧 API Key）把操作配置到数据源上限之外，是配置校验失败，使用 400 `VALIDATION_ERROR`；USER 自助 Token 选择范围或数据面执行时超出有效交集，是权限失败，使用 403 `FORBIDDEN`。数据源停用使用 422 `DATASOURCE_DISABLED`。
+- 授权/Token/数据源创建或编辑必须至少有一项能力：CRUD 操作集合非空或 `allowTableInfo=true`；集合可以为空但不能两者都为空。table-info 不是 CRUD 操作集合的成员，不从 SELECT 推导。
+- 历史数据源、历史授权、历史 Token 的 `allowTableInfo` 默认为 false；历史 Token 不自动获得 table-info。新增接口/字段只追加，不改变旧 Token 的行为。
 
 ### 1.3 回填、时间、ID
 
@@ -74,14 +77,17 @@
 
 ```json
 {
-  "allowedOperations": ["INSERT", "SELECT", "UPDATE", "DELETE"]
+  "allowedOperations": ["INSERT", "SELECT", "UPDATE", "DELETE"],
+  "allowTableInfo": true
 }
 ```
 
-- 创建未提供时默认四项；提供空数组或其元素未知/重复时返回 400 `VALIDATION_ERROR`。
-- 更新未提供时保留现有值；更新提供空数组同样拒绝。
+- 创建未提供 `allowedOperations` 时默认四项，`allowTableInfo` 默认 false；元素未知/重复返回 400 `VALIDATION_ERROR`。
+- `allowedOperations` 显式空数组只有在 `allowTableInfo=true` 时合法；两者都不提供/同时为空时返回 400。**至少一项能力**。
+- 更新未提供时保留现有值；更新可以通过显式 `allowTableInfo=false`/空 CRUD 收缩，但不能同时没有能力。
 - 当前 `version` 乐观锁继续适用；更新时版本不匹配 409 `VERSION_CONFLICT`。
-- 数据源 `GET`、`/page` 响应增加 `"allowedOperations": [...]`。
+- 数据源 `GET`、`/page` 响应增加 `"allowedOperations": [...]`、`"allowTableInfo": true|false`。
+- table-info 不属于 CRUD 操作集合，不从 SELECT/INSERT 推导；数据源关闭 `allowTableInfo` 后，所有机器 Token 的 table-info 立即不可用。
 - 该上限约束该数据源的管理员 Token、用户 Token、旧 API Key 和旧 `/api/insert`。
 - 数据源上限收缩不自动改写用户授权/Token 配置；运行时取交集。数据源上限扩大不自动增加 Token 操作。
 
@@ -126,7 +132,9 @@ GET /api/admin/users/{userId}/data-source-grants
         {"catalog": null, "schema": null, "table": "AI_SCORE"}
       ],
       "allowedOperations": ["INSERT"],
+      "allowTableInfo": true,
       "effectiveAllowedOperations": ["INSERT"],
+      "effectiveAllowTableInfo": true,
       "version": 2,
       "revoked": false,
       "revokedAt": null,
@@ -142,7 +150,7 @@ GET /api/admin/users/{userId}/data-source-grants
 ```
 
 - 用户不存在：404 `NOT_FOUND`。
-- `effectiveAllowedOperations` = 已保存授权操作 ∩ 数据源当前操作上限；不静默改写 `allowedOperations`。数据源停用时 `dataSourceEnabled=false`；不改变授权行。
+- `effectiveAllowedOperations` = 已保存授权 CRUD 操作 ∩ 数据源当前 CRUD 上限；`effectiveAllowTableInfo` = 授权 `allowTableInfo` ∩ 数据源 `allowTableInfo`；不静默改写已保存字段。数据源停用时 `dataSourceEnabled=false`；不改变授权行。
 - 历史授权（`status=all/revoked`）同样返回 `revoked` 和 `revokedAt`；历史行不提供恢复。
 
 ### 3.2 创建
@@ -159,15 +167,18 @@ POST /api/admin/users/{userId}/data-source-grants
   "allowedTables": [
     {"catalog": null, "schema": null, "table": "AI_SCORE"}
   ],
-  "allowedOperations": ["INSERT"]
+  "allowedOperations": ["INSERT"],
+  "allowTableInfo": true
 }
 ```
 
 规则：
 
-- 目标用户必须存在且为 `USER`（当前默认）；目标用户可以被停用（预授权），但停用用户的 Token 创建/轮换必须失败。数据源必须存在且启用；表必须经真实元数据解析、规范化，不能是通配符/省略 schema 的猜测；操作必须非空且是数据源当前上限的子集。
+- 目标用户必须存在且为 `USER`；目标用户可以被停用（预授权），但停用用户的 Token 创建/轮换必须失败。数据源必须存在且启用；表必须经真实元数据解析、规范化，不能是通配符/省略 schema 的猜测。
+- `allowedOperations` 可为空，但必须至少有一项能力：CRUD 集合非空或 `allowTableInfo=true`。CRUD 操作必须是数据源当前 CRUD 上限的子集；`allowTableInfo` 必须不超出数据源允许。
+- 只有 table-info、没有 CRUD 操作的授权允许创建。
 - 同一用户/同一数据源已有当前授权：409 `ALREADY_EXISTS`，不覆盖。
-- 用户/数据源不存在：404 `NOT_FOUND`；数据源停用：422 `DATASOURCE_DISABLED`；表不存在/歧义/解析失败：400 `VALIDATION_ERROR`/`METADATA_READ_FAILED`；操作超出上限：400 `VALIDATION_ERROR`；目标不是 USER：400 `VALIDATION_ERROR`（review）。
+- 用户/数据源不存在：404 `NOT_FOUND`；数据源停用：422 `DATASOURCE_DISABLED`；表不存在/歧义/解析失败：400 `VALIDATION_ERROR`/`METADATA_READ_FAILED`；CRUD 操作或 table-info 超出数据源上限：400 `VALIDATION_ERROR`；目标不是 USER：400 `VALIDATION_ERROR`（已确认）。
 - 成功写入历史授权、当前授权指针和审计，同一事务。
 - 响应：第 3.1 的单个 `GrantResponse`。
 
@@ -195,6 +206,7 @@ PUT /api/admin/data-source-grants/{grantId}
     {"catalog": null, "schema": null, "table": "AI_SCORE"}
   ],
   "allowedOperations": ["INSERT", "SELECT"],
+  "allowTableInfo": true,
   "version": 2
 }
 ```
@@ -204,8 +216,8 @@ PUT /api/admin/data-source-grants/{grantId}
 - 用户、数据源不可修改；请求中的 `userId`/`dataSourceId` 不允许改变绑定。
 - 只能编辑当前有效授权；已撤销返回 409 `GRANT_REVOKED`。
 - `version` 必须匹配，否则 409 `VERSION_CONFLICT`。
-- 表/操作校验同创建（数据源必须启用、表真实、操作属于数据源上限）。
-- 同一事务内递增授权版本、失效/撤销该授权关联的全部用户 Token，并写成功审计。旧 Token 即使之后把授权改回原范围也不恢复。
+- 表/CRUD 操作/table-info 校验同创建（数据源必须启用、表真实、操作/能力属于数据源上限）；编辑后仍必须至少有一项能力。
+- 同一事务内递增授权版本、失效/撤销该授权关联的全部用户 Token，并写成功审计。旧 Token 即使之后把授权改回原范围/重新开启 table-info 也不恢复。
 - 响应为更新后的 `GrantResponse`，`version` 递增。
 - 失败时授权、Token、成功审计全部回滚；独立失败审计照常记录。
 
@@ -236,16 +248,16 @@ POST /api/admin/data-source-grants/{grantId}/revoke
 
 接口沿用 V1.1 的 `/api/admin/tokens/**`。该组接口的原有 ADMIN 权限、列表/分页、创建/编辑/轮换/撤销/软删除契约保留，并做以下扩展：
 
-- 列表/详情/分页响应增加：`ownerType`、`ownerUserId`、`ownerUsername`、`grantId`、`grantVersion`、`effectiveAllowedTables`、`effectiveAllowedOperations`。
+- 列表/详情/分页响应增加：`ownerType`、`ownerUserId`、`ownerUsername`、`grantId`、`grantVersion`、`allowTableInfo`、`effectiveAllowTableInfo`、`effectiveAllowedTables`、`effectiveAllowedOperations`。
 - `/api/admin/tokens/page` 增加查询参数：`ownerType=ADMIN|USER`、`ownerUserId`。
 - 列表/详情仍返回 `owner` 字段；不返回 Owner 的密码或 JDBC 配置。
-- `POST /api/admin/tokens` 只能创建 `ownerType=ADMIN`；不接受、也不解析请求中的归属类型/归属用户/授权字段。管理员 Token 的操作配置超出数据源当前上限时返回 400 `VALIDATION_ERROR`。
+- `POST /api/admin/tokens` 只能创建 `ownerType=ADMIN`；不接受、也不解析请求中的归属类型/归属用户/授权字段。管理员 Token 的 CRUD 操作/table-info 超出数据源当前上限时返回 400 `VALIDATION_ERROR`；至少一项能力；`allowTableInfo` 默认 false。
 - `PUT /api/admin/tokens/{id}`：
-  - ADMIN Token 保持 V1.1 配置编辑能力（可改数据源/表/操作等），但操作必须属于数据源当前上限。
-  - USER Token 只能修改名称、允许表、允许操作、启用状态、过期时间；`dataSourceId`、`ownerType`、`ownerUserId`、`grantId`、`grantVersion`、输入插件不可改。超出当前授权/数据源上限返回 403 `FORBIDDEN`。
+  - ADMIN Token 保持 V1.1 配置编辑能力（可改数据源/表/操作等），但 CRUD 操作/table-info 必须属于数据源当前上限，且至少一项能力。
+  - USER Token 只能修改名称、允许表、允许 CRUD 操作、`allowTableInfo`、启用状态、过期时间；`dataSourceId`、`ownerType`、`ownerUserId`、`grantId`、`grantVersion`、输入插件不可改。超出当前授权/数据源上限返回 403 `FORBIDDEN`。
 - `POST /api/admin/tokens/{id}/rotate`：
   - ADMIN Token：保持 V1.1 轮换。
-  - USER Token：按归属用户/授权重新校验；新 Token 继承用户、授权、输入插件（`json`）和当前有效配置；旧 Token 撤销。不能用管理端把用户 Token 变成 ADMIN Token。
+  - USER Token：按归属用户/授权重新校验；新 Token 继承用户、授权、输入插件（`json`）、CRUD 操作和 `allowTableInfo` 当前有效配置；旧 Token 撤销。不能用管理端把用户 Token 变成 ADMIN Token。
 - `DELETE /api/admin/tokens/{id}` 仍是撤销；`POST /api/admin/tokens/{id}/delete`、`/api/admin/tokens/delete` 仍是软删除；对用户 Token 的归属/授权历史不删除。
 - 管理端不能创建归属他人的用户 Token；不能修改归属；不能把 ADMIN Token 转成 USER Token。
 
@@ -275,7 +287,10 @@ GET /api/me/data-sources
       "allowedTables": [
         {"catalog": null, "schema": null, "table": "AI_SCORE"}
       ],
-      "allowedOperations": ["INSERT", "SELECT"]
+      "allowedOperations": ["INSERT", "SELECT"],
+      "allowTableInfo": true,
+      "effectiveAllowedOperations": ["INSERT", "SELECT"],
+      "effectiveAllowTableInfo": true
     }
   ]
 }
@@ -346,14 +361,16 @@ POST /api/me/tokens
     {"catalog": null, "schema": null, "table": "AI_SCORE"}
   ],
   "allowedOperations": ["INSERT", "SELECT"],
+  "allowTableInfo": true,
   "enabled": true,
   "expiresAt": "2027-01-01T00:00:00Z"
 }
 ```
 
 - `inputPluginCode` 在 USER 侧固定 `json`；可省略；传入非 `json` 返回 400 `PLUGIN_NOT_FOUND`/`PLUGIN_OPERATION_UNSUPPORTED` 的现有错误语义。
+- `allowedOperations` 可为空，但必须至少有一项能力：CRUD 操作集合非空或 `allowTableInfo=true`；只有 table-info 的 Token 可以创建。table-info 不从 SELECT 推导。
 - 归属用户从会话取得；请求中的 `ownerType`/`ownerUserId`/`grantId`/`grantVersion` 一律拒绝为 400 `VALIDATION_ERROR`（如字段通过未知字段校验）。
-- 数据源必须属于当前用户当前有效授权；表必须在授权表内；操作必须在授权操作和数据源上限内；无授权返回 403 `FORBIDDEN`；授权撤销/不存在返回 403；表/操作越界返回 403。
+- 数据源必须属于当前用户当前有效授权；表必须在授权表内；CRUD 操作和 `allowTableInfo` 必须在授权操作/能力和数据源上限内；无授权返回 403 `FORBIDDEN`；授权撤销/不存在返回 403；表/操作/tableInfo 越界返回 403。
 - 数据源停用 422 `DATASOURCE_DISABLED`；用户停用会话已在拦截器返回 401。
 - 成功返回 `ApiTokenSecretResponse`（`token` + `tokenInfo`）；明文仅此一次；保存归属/授权/授权版本并写审计。
 - 响应字段与第 4.4 节 TokenResponse 一致，包含 `ownerType=USER`、`ownerUserId`、`grantId`、`grantVersion`。
@@ -373,12 +390,14 @@ PUT /api/me/tokens/{id}
     {"catalog": null, "schema": null, "table": "AI_SCORE"}
   ],
   "allowedOperations": ["INSERT"],
+  "allowTableInfo": true,
   "enabled": true,
   "expiresAt": null
 }
 ```
 
 - 不能改 `dataSourceId`、`ownerType`、`ownerUserId`、`grantId`、`grantVersion`、`inputPluginCode`；请求出现这些字段返回 400（或忽略前先拒绝，最终实现必须明确且不能静默修改）。
+- CRUD 操作/table-info 必须仍属于当前授权和数据源上限；至少一项能力；历史 Token 不会默认开启 table-info。
 - 只能编辑自己未归档的 Token；他人/不存在/已归档 404 `NOT_FOUND`；已撤销 Token 409 `TOKEN_REVOKED`。
 - 表/操作必须在当前授权及数据源上限内；授权必须仍是当前有效且版本匹配；失败 403/409，不能部分保存。
 - 编辑 Token 不改变 Token 的归属或授权；若要换数据源/授权，必须先撤销/删除旧 Token 再创建。
@@ -392,7 +411,7 @@ POST /api/me/tokens/{id}/rotate
 
 - 行为复用 V1.1 `rotate`：新建 Token 行、旧 Token 撤销、返回新明文一次；不改变旧 Token 的 HTTP 幂等语义（当前接口本身无幂等键）。
 - 重新检查归属用户启用、当前授权有效/当前指针/版本、授权表/操作和数据源上限；授权已收缩或已失效时拒绝，不能生成超出新授权的 Token。
-- 新 Token 继承归属用户、归属类型、授权、数据源、输入插件、表/操作/启用/过期配置；保留现有 `expiresAt`，不自动续期。
+- 新 Token 继承归属用户、归属类型、授权、数据源、输入插件、表/CRUD 操作/`allowTableInfo`/启用/过期配置；保留现有 `expiresAt`，不自动续期。
 - 旧 Token 已撤销/过期/已归档时的错误沿用 `TOKEN_REVOKED`/`TOKEN_EXPIRED`/404；新 Token 创建失败时旧 Token 保持原状态（沿用 V1.1 轮换原子性）。
 - 审计 `TOKEN_ROTATE`，actor=USER，摘要带 owner/grant。
 
@@ -419,9 +438,113 @@ POST /api/me/tokens/delete
 - 归档只隐藏，不物理删除；`api_token` 行、归属/授权、调用日志和审计保留；数据源引用计数仍包含归档 Token。
 - 写 `TOKEN_DELETE` 审计；成功响应保持 V1.1 风格。
 
-## 5. 数据执行侧（不新增 HTTP 入口）
+## 5. 数据执行与 table-info
 
-### 5.1 `/api/v1/data`
+### 5.1 `POST /api/v1/table-info`
+
+用途：使用机器 Token 查看单个表的真实结构、主键、参考 DDL，并可选择最多 10 行样本。它是独立的数据面元数据接口，不是 `/api/v1/data` 的 CRUD 操作。
+
+请求：
+
+```http
+POST /api/v1/table-info
+Authorization: Bearer igt_...
+Content-Type: application/json
+```
+
+```json
+{
+  "requestId": "req-optional-1",
+  "catalog": null,
+  "schema": null,
+  "table": "AI_SCORE",
+  "includeSample": false
+}
+```
+
+- 只有 `table`、可选 `catalog`/`schema`、可选 `requestId`、可选 `includeSample`（默认 false）；不接受 `operation`、`columns`、`where`、`rows`、`limit` 或未知字段。`requestId` 最长 128。
+- 表身份按 `TableIdentity` 精确解析，省略 catalog/schema 由连接默认值解析；不能按字符串、前缀、通配符或大小写绕过。
+- 请求使用 `application/json`；不经过输入插件的 CRUD 解析。Token 仍必须有有效插件绑定，但 table-info 不要求任何 CRUD 操作，也不由输入插件支持 SELECT 推导。
+
+成功响应沿用 `ApiDataResponse` 外层（`code`/`message`/`traceId`/`requestId`/`data`）：
+
+```json
+{
+  "code": "OK",
+  "message": "ok",
+  "traceId": "trace-id",
+  "requestId": "req-optional-1",
+  "data": {
+    "operation": "TABLE_INFO",
+    "table": {
+      "catalog": null,
+      "schema": "sys_test",
+      "table": "AI_SCORE",
+      "type": "TABLE"
+    },
+    "columns": [
+      {
+        "columnName": "ID",
+        "typeName": "BIGINT",
+        "sqlType": -5,
+        "columnSize": 19,
+        "decimalDigits": 0,
+        "nullable": false,
+        "defaultValue": null,
+        "autoIncrement": true,
+        "generated": false,
+        "ordinalPosition": 1,
+        "primaryKey": true
+      }
+    ],
+    "primaryKeys": ["ID"],
+    "ddl": "CREATE TABLE `sys_test`.`AI_SCORE` (...)",
+    "ddlSource": "DATABASE",
+    "ddlExact": true,
+    "includeSample": true,
+    "sample": {
+      "rows": [{"ID": 1}],
+      "returnedRows": 1,
+      "truncated": false
+    },
+    "effectivePermissions": {
+      "allowedOperations": ["SELECT"],
+      "allowTableInfo": true,
+      "allowedTables": [
+        {"catalog": null, "schema": "sys_test", "table": "AI_SCORE"}
+      ]
+    }
+  }
+}
+```
+
+字段规则：
+
+- `columns` 是结构化列信息：沿用现有列元数据并增加 `primaryKey` 布尔标记；`primaryKeys` 单独列主键列名数组；`table` 是经真实元数据解析后的物理对象。
+- `ddl` 是**参考 DDL**，只读展示，不能执行，也不保证可直接用于迁移；`ddlSource` 值恒定冻结为：
+  - `DATABASE`：从目标方言读取到原生 DDL；`ddlExact=true`；
+  - `JDBC_METADATA`：由 JDBC 元数据生成参考 DDL；`ddlExact=false`；
+  - `NONE`：无法生成；`ddl=null`，`ddlExact=false`。
+- `includeSample=true` 时：本次凭据的最终有效集合必须包含 `SELECT`（`effectiveAllowedOperations`），否则**整个请求拒绝** 403 `FORBIDDEN`，不能只返回结构。样本最多 10 行；`sample.truncated=true` 表示表中还有样本之外的行（建议查询 11 行探测，但响应最多 10 行）；样本由服务端使用该表的列集合读取，不允许客户端指定列/where/limit/SQL；沿用现有 SELECT 值转换、有界文本读取、响应大小预算和 statement timeout。`includeSample=false` 时 `sample=null`，不读取目标数据，只读取结构/参考 DDL。
+- `effectivePermissions` 必须返回本次凭据的最终有效权限：`allowedOperations` 是数据源/授权/Token/插件交集后的 CRUD 集合；`allowTableInfo` 是最终三段交集；`allowedTables` 是最终有效表集合。只有 table-info 的 Token 返回 `allowedOperations=[]`、`allowTableInfo=true`。
+- 成功响应不返回密码、JDBC URL、连接用户名、驱动/连接池配置或任何不在本次授权范围内的表信息。
+
+权限与错误：
+
+- 认证/归属/授权使用与 `/api/v1/data` 相同的机器 Token 链：Token 有效、用户归属启用、授权当前有效、数据源启用；否则 401/403/409/422/503 按现有语义。
+- 最终 `effectiveTableInfo`（数据源 ∩ 授权 ∩ Token）必须为 true；否则 403 `FORBIDDEN`。
+- **表不存在或表不在有效授权集合统一返回同一响应**（403 `FORBIDDEN`，同一安全消息），不区分存在性，不能通过 catalog/schema/table 大小写或默认 schema 探测未授权表。
+- `includeSample=true` 且最终有效操作中没有 SELECT：403 `FORBIDDEN` 并拒绝整个请求；该检查不依赖目标表是否存在。
+- 请求格式/字段非法：400 `VALIDATION_ERROR`；数据源停用/不可用按现有数据面 422/503；排队满/超时 429/504；执行预算/statement timeout 沿用现有数据面错误；worker 排队后发现 Token/数据源/插件配置变化继续使用 `409 TOKEN_CONFIG_CHANGED` / 401。
+
+调度、预算和日志：
+
+- `POST /api/v1/table-info` 与 `/api/v1/data` 共用现有接收准入、请求体预算、`DataExecutionPool` 的全局/单源许可与排队、`DeferredResult`、执行预算、statement timeout、数据源停用队列取消和执行中取消语义；不新增第二个池/队列。
+- worker 开始前重查 Token、归属用户、当前授权/版本、数据源和 `allowTableInfo`；目标 JDBC 元数据/DDL/样本在元数据库行锁之外读取。
+- `data_call_log` 以 `operation=TABLE_INFO` 记录表、状态、样本返回行数、队列/执行耗时和脱敏错误；**不记录 DDL、列清单、样本值、Token、连接信息**。成功/失败都不写管理审计，数据面日志由现有调用日志查询页面查看。
+- table-info 不更新 Token `last_used_at`（现有系统也未实现），不写目标库；DDL 不执行，样本只读且受 SELECT 权限约束。
+
+### 5.2 `/api/v1/data`
 
 保留 `Authorization: Bearer <machine token>` 和现有请求体，不新增用户身份参数。运行时逐步强制：
 
@@ -442,32 +565,35 @@ POST /api/me/tokens/delete
 | 排队后 Token 的数据源/插件被改 | 409 `TOKEN_CONFIG_CHANGED` |
 | 排队后授权/用户状态变化 | 401 `UNAUTHENTICATED` 或 403 `FORBIDDEN` 按现有 worker 路径选择；不得执行写入 |
 
-### 5.2 旧 `/api/insert`
+### 5.3 旧 `/api/insert`
 
 保留 `X-API-Key`、`{code,message}` 数值合同、`code=0` 成功和 400 约束错误映射。新增数据源 `allowedOperations` 的 INSERT 检查：
 
 - 旧 API Key 的 `ApiKeyService.create/update` 在数据源不允许 INSERT 时不得新建/继续启用该 Key；管理端是配置校验，返回 400 `VALIDATION_ERROR`（字符串错误结构）。
 - 旧 `/api/insert` 在 worker 执行前重查数据源启用和 INSERT 上限；数据源移除 INSERT 后返回旧数值合同中的 403 非 0 错误，不写入目标库。
-- 旧 API Key 无用户归属、授权版本、用户停用语义；不得把它们伪装成用户 Token。
+- 旧 API Key 无用户归属、授权版本、用户停用语义；不得把它们伪装成用户 Token；旧 API Key 不获得 table-info 能力。
 
 ## 6. 审计动作清单
 
 | 动作 | 操作者 | 对象 | 摘要/边界 |
 |---|---|---|---|
-| `DATA_SOURCE_GRANT_CREATE` | ADMIN | data_source_grant | userId、dataSourceId、版本、操作集合 |
-| `DATA_SOURCE_GRANT_UPDATE` | ADMIN | data_source_grant | 版本、影响 Token 数量；不写表/凭据敏感内容 |
+| `DATA_SOURCE_GRANT_CREATE` | ADMIN | data_source_grant | userId、dataSourceId、版本、CRUD 操作集合、`allowTableInfo` |
+| `DATA_SOURCE_GRANT_UPDATE` | ADMIN | data_source_grant | 版本、影响 Token 数量、能力变更；不写表/凭据敏感内容 |
 | `DATA_SOURCE_GRANT_REVOKE` | ADMIN | data_source_grant | 版本、影响 Token 数量 |
-| `TOKEN_CREATE` / `TOKEN_UPDATE` / `TOKEN_ROTATE` / `TOKEN_REVOKE` / `TOKEN_DELETE` | ADMIN 或 USER（USER 需扩展审计上下文） | api_token | 归属用户/授权和前缀；绝不写明文/hash |
+| `TOKEN_CREATE` / `TOKEN_UPDATE` / `TOKEN_ROTATE` / `TOKEN_REVOKE` / `TOKEN_DELETE` | ADMIN 或 USER（已确认：USER 也写同一表） | api_token | 归属用户/授权、CRUD 操作/`allowTableInfo` 和前缀；绝不写明文/hash |
 | `USER_UPDATE` | ADMIN | user | 停用/启用时增加失效用户 Token 数量（保持既有字段） |
-| `DATASOURCE_UPDATE` | ADMIN | data_source | 操作上限集合变更；不冒充授权变更 |
+| `DATASOURCE_UPDATE` | ADMIN | data_source | CRUD 操作上限/`allowTableInfo` 变更；不冒充授权变更 |
+
+table-info 调用不写管理审计，按第 5.1 节写 `data_call_log`（`operation=TABLE_INFO`）；该日志不保存 DDL/列清单/样本值。USER 自助 Token 操作沿用现有成功/失败审计与脱敏规则，审计 actor 记录真实 USER。
 
 ## 7. 并发/事务/锁边界（接口层提示）
 
-- 授权创建依赖当前授权指针的主键唯一性，不使用“先查后插”。
+- 授权创建依赖当前授权指针的主键唯一性，不使用“先查后插”；`data_source_grant_current` 增加 `(grant_id,user_id,data_source_id)` 复合外键保证用户/数据源/授权一致。
 - 授权编辑/撤销的 `version` 检查与写入、关联 Token 失效、成功审计同事务；版本冲突 409 `VERSION_CONFLICT`。
-- 用户 Token 创建/更新/轮换的锁顺序：用户行 → 当前授权/授权行 → Token 行（id 升序）；管理端用户 Token 管理遵循相同顺序。
-- Token 创建/轮换与授权编辑/撤销、用户停用、数据源上限变更的并发结果见设计文档第 9 节；不能产生绕过新授权的有效凭据。
-- 数据面排队重查继续沿用现有 worker 路径；不新增强制回滚、JVM 表锁或自动重试。
+- 统一锁顺序：`data_source（如依赖）→ sys_user（如涉及）→ data_source_grant_current → data_source_grant → api_token（id 升序）`；授权编辑/撤销必须先锁用户再锁授权，不能写成“授权 → Token”。目标 JDBC 元数据校验在锁外，提交前按设计文档第 9 节重查版本/状态。
+- 用户 Token 创建/更新/轮换与管理端用户 Token 管理遵循同一顺序；ADMIN Token 仅 `DS → Token`；Token 单独撤销/删除只锁 Token。
+- Token 创建/轮换与授权编辑/撤销、用户停用、数据源上限/table-info 改变的并发结果见设计文档第 9 节及 API 第 5.1 节；不能产生绕过新授权的有效凭据。
+- 数据面/table-info 排队重查继续沿用现有 worker 路径；不新增强制回滚、JVM 表锁或自动重试；目标元数据/DDL/样本不在元数据库行锁内读取。
 
 ## 8. 兼容性
 
@@ -475,15 +601,18 @@ POST /api/me/tokens/delete
 - 保留现有 `DELETE /api/admin/tokens/{id}` 表示撤销；软删除仍是 `/delete`，不是物理删除。
 - 保留 `api_token_archive` 与历史调用日志；归档 Token 的归属（历史 ADMIN）和引用不被删除。
 - 旧 `/api/admin/api-keys` 和 `/api/insert` 继续工作；旧接口的字符串/数值错误差异不因 V1.2 改变（当前 `api_key` 管理端走字符串错误，`/api/insert` 走数值错误）。
-- 数据源已有默认全部 CRUD；升级后现有管理员 Token、用户（如果有历史数据）和旧 API Key 不因新字段突然中断。
+- 数据源已有默认全部 CRUD、`allowTableInfo=false`；升级后现有管理员 Token、用户（如果有历史数据）和旧 API Key 不因新字段突然中断。
+- 历史 Token 不自动获得 table-info；历史数据源/历史授权默认 false；需要时由 ADMIN 显式开启数据源/授权/Token 三层。
+- 新增 `POST /api/v1/table-info` 是唯一新增的数据面 HTTP 入口；`/api/v1/data` 的旧请求/响应和旧 API Key 保持不变。
 - `lastUsedAt`、数据调用日志的 owner/catalog/schema 不作为本版承诺。
 
 ## 9. 页面交互对应
 
-- 数据源配置表单增加“允许操作”；保存后管理端列表/编辑显示上限。
-- 用户与授权 → 数据源授权：选择 USER，展示当前/历史授权；新增/编辑/撤销；编辑前提示 Token 失效；表来自真实元数据，操作只能选数据源上限。
-- 管理端 Token 页增加归属用户/类型筛选和展示；用户 Token 的数据源/归属只读；管理端 Token 创建只创建 ADMIN。
-- USER “我的数据源”只显示 `/api/me/data-sources` 的安全投影；“我的 Token”使用 `/api/me/tokens/**`，创建/编辑只能选授权范围，输入插件固定 `json`，默认有效/已撤销/全部、单个/批量软删除保持 V1.1。
+- 数据源配置表单增加“允许操作”和“允许查看表结构”；保存后管理端列表/编辑显示上限；两者不能同时为空。
+- 用户与授权 → 数据源授权：选择 USER，展示当前/历史授权；新增/编辑/撤销；编辑前提示 Token 失效；表来自真实元数据，操作/table-info 只能选数据源上限；允许只有 table-info。
+- 管理端 Token 页增加归属用户/类型、table-info 能力和有效范围展示/筛选；用户 Token 的数据源/归属只读；管理端 Token 创建只创建 ADMIN。
+- USER “我的数据源”只显示 `/api/me/data-sources` 的安全投影（含 table-info）；“我的 Token”使用 `/api/me/tokens/**`，创建/编辑只能选授权范围，输入插件固定 `json`，允许只有 table-info，默认有效/已撤销/全部、单个/批量软删除保持 V1.1。
+- 本版不新增 table-info 浏览器页面；table-info 走机器 Token 接口。
 - 前端隐藏按钮不替代后端校验；所有上述限制必须同时在后端执行。
 
 ## 10. 未在本版接口中引入的内容
@@ -492,8 +621,9 @@ POST /api/me/tokens/delete
 - 不新增浏览器可调用的“切换归属用户”或“代创建用户 Token”接口。
 - 不新增 Token 物理删除接口；不新增 USER 授权历史恢复接口。
 - 不新增 `/api/me` 输入插件列表或用户自定义插件接口。
-- 不修改旧 `/api/insert` 的数值响应结构；不将旧 API Key 升级成用户 Token。
-- 不新增数据面 HTTP 入口；权限检查是在现有入口内增加。
+- 不修改旧 `/api/insert` 的数值响应结构；不将旧 API Key 升级成用户 Token；旧 API Key 不获得 table-info。
+- 不新增除 `POST /api/v1/table-info` 之外的数据面 HTTP 入口；`/api/v1/data` 不改造为混合元数据接口，权限检查在现有入口内增加。
+- table-info 不提供任意列/where/limit/SQL、不执行 DDL、不返回超过 10 行样本、不新增独立池；DDL 仅参考。
 
 ## 11. 复验入口（设计阶段不执行）
 
@@ -501,15 +631,22 @@ POST /api/me/tokens/delete
 - 第 2/3/4 步分别以 H2 合同测试 + 真实 MySQL 专项 IT 验证本文件中的字段、错误、版本、事务和并发；第 6 步做完整验收。
 - 本步骤不创建 SQL/Java/Vue 文件；接口和实现若在后续 review 调整，必须同步更新本文件和设计/验收计划。
 
-## 12. 评审确认项
+## 12. 已确认的接口选择（review 答复）
 
-见设计文档第 13 节；其中接口直接相关的默认值是：
+见设计文档第 13 节；以下 8 项已确认，不再作为待确认项：
 
 1. `/api/me/**` 仅 USER；ADMIN 走 `/api/admin/**`。
 2. 新建授权目标为 USER；提升为 ADMIN 的账号保留历史/当前授权和已有 Token，但不再新增自助 Token。
 3. ADMIN 不能创建归属他人的 Token；可编辑/轮换/撤销/软删除用户 Token，不能改归属/授权/数据源。
-4. USER 自助 Token 操作写入同一审计表（actor=USER）；若需要独立审计表需改为新表。
+4. USER 自助 Token 操作写入同一审计表（actor=USER）。
 5. USER Token 输入插件固定 `json`。
 6. 数据源停用后重新启用不自动撤销已有用户 Token，重新启用后按当前授权重新可用。
 7. 管理员停用/降级不自动撤销其创建的 ADMIN Token；仅显式撤销。
 8. USER 页面不展示已撤销授权历史（ADMIN 授权页展示）。
+
+本次 review 修复新增冻结：
+
+- 数据源/授权/Token 的独立 `allowTableInfo`；历史 Token 不自动获得；允许只有 table-info；至少一项能力；`includeSample` 需要 SELECT/最多 10 行/无 SELECT 整请求拒绝；统一不存在/无权；最终有效权限；结构化列/主键/参考 DDL/`ddlSource`/`ddlExact`；复用有界调度、预算、排队重查和脱敏日志。
+- 当前授权指针增加 `(grant_id,user_id,data_source_id)` 复合外键；保留主键和 `grant_id` 唯一。
+- 元数据校验锁外执行；统一锁顺序和提交前版本/状态重查；数据源/用户/授权/Token 改变的结果已在设计第 9 节和本文件第 7 节定义。
+- 新增唯一数据面入口 `POST /api/v1/table-info`；不再声称不新增数据面 HTTP 入口。

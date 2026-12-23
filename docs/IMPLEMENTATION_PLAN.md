@@ -108,35 +108,38 @@ Step 2 管理接口：[docs/DRIVER_DATASOURCE_API.md](DRIVER_DATASOURCE_API.md)
 
 ## V1.2 用户数据源授权闭环（v1.2.0）
 
-状态：**Step 1 冻结设计，待 review；未开始编码、未创建迁移、未部署。**
+状态：**Step 1 review 修复稿，待 re-review；未开始编码、未创建迁移、未部署。** 在 `6ae8609` 后追加 table-info、当前授权指针复合外键、锁外元数据校验/锁矩阵文档修复。
 基线：`7538e7f`（`v1.1.0`，迁移 V1～V6）；当前部署状态不变，不修改服务器上的运行文件。
-计划迁移：从 V7 开始；拟拆为 V7（数据源操作上限 + 用户授权历史/当前指针）和 V8（Token 归属/授权关联）；不得修改 V1～V6。
+计划迁移：从 V7 开始；拟拆为 V7（数据源 CRUD/`allow_table_info` + 用户授权历史/当前指针，含复合外键）和 V8（Token 归属/授权关联/`allow_table_info`）；不得修改 V1～V6。
 
 ### 六步执行计划
 
 | 步骤 | 内容 | 状态 |
 |---|---|---|
-| 1 | 冻结角色、权限矩阵、授权生命周期、数据增量、接口契约、兼容规则和验收计划 | 设计稿已创建，待 review |
-| 2 | 数据源操作上限、用户授权后端 | 未开始 |
-| 3 | USER 自助 Token（`/api/me/data-sources`、`/api/me/tokens`） | 未开始 |
-| 4 | 数据执行时权限检查（创建/运行两层） | 未开始 |
-| 5 | ADMIN/USER 页面、菜单、归属展示和授权页面 | 未开始 |
+| 1 | 冻结角色、权限矩阵、授权生命周期、数据增量、接口契约、兼容规则和验收计划；含独立 table-info/DDL/样本权限 | review 修复文档已完成，待 re-review |
+| 2 | 数据源 CRUD/table-info 上限、用户授权后端（V7） | 未开始 |
+| 3 | USER 自助 Token（`/api/me/data-sources`、`/api/me/tokens`、TableInfo-only Token）与 V8 | 未开始 |
+| 4 | 数据执行时权限检查（创建/运行两层）+ `POST /api/v1/table-info` 共用调度/预算/排队重查 | 未开始 |
+| 5 | ADMIN/USER 页面、菜单、归属/table-info 展示、授权/数据源表单 | 未开始 |
 | 6 | 迁移、并发、完整验收和发布记录 | 未开始 |
 
 ### 执行约定（V1.2）
 
 - 每一步单独提交；完成后停下等待 review，不自动进入下一步。
 - 第 1 步只写设计和契约，不改业务代码、不新增/修改迁移、不改服务器配置、不改现有数据库、不部署。
-- 权限关系冻结为：`数据源允许操作 ∩ 用户当前有效授权 ∩ Token 自身权限`；表范围同时授权且必须与 Token/请求统一解析为真实 `catalog/schema/table`。
-- 授权修改/撤销使用数据库行锁和版本；授权编辑/撤销会使关联用户 Token 失效，重新授权不恢复旧 Token；不引入 JVM 表锁、全局串行锁或请求状态机。
-- 旧 `/api/insert`、旧 API Key、V1.1 Token 软删除和管理员 Token 保持兼容；数据源上限同样约束旧接口。
-- 不实现应用/组织/租户、自定义角色平台、字段/行级权限、审批流、权限 DSL、集群限流、CRUD 执行链重构。
+- 权限关系冻结为：`数据源允许操作 ∩ 用户当前有效授权 ∩ Token 自身权限`；表范围同时授权且必须与 Token/请求统一解析为真实 `catalog/schema/table`。table-info 是数据源/授权/Token 三层独立的 `allowTableInfo` 能力，不从 CRUD 操作推导；`allowedOperations` 可为空但必须至少拥有一项能力（CRUD 或 table-info）。
+- 新增唯一数据面入口 `POST /api/v1/table-info`（机器 Token）：结构化列/主键、参考 DDL、`ddlSource`/`ddlExact`、最终有效权限；`includeSample=true` 额外要求 SELECT，最多 10 行，无 SELECT 整个请求拒绝；不存在/无权表统一响应；复用有界调度/预算/排队重查/脱敏日志。
+- 历史数据源/授权/Token `allowTableInfo=false`；历史 Token 不自动获得 table-info。
+- 授权修改/撤销使用数据库行锁和版本；授权编辑/撤销会使关联用户 Token 失效，重新授权不恢复旧 Token；不引入 JVM 表锁、全局串行锁或请求状态机。目标 JDBC 元数据校验在元数据库行锁外，提交前重查数据源/用户/授权/Token 版本与状态；锁顺序和结果见设计第 9 节。
+- 当前授权指针使用 `(grant_id,user_id,data_source_id)` 复合外键，主键和 `grant_id` 唯一保留。
+- 旧 `/api/insert`、旧 API Key、V1.1 Token 软删除和管理员 Token 保持兼容；数据源 CRUD 上限同样约束旧接口；旧 API Key 不获得 table-info。
+- 不实现应用/组织/租户、自定义角色平台、字段/行级权限、审批流、权限 DSL、集群限流、CRUD 执行链重构；不提供 table-info 浏览器页面/任意 SQL/DDL 执行。
 - 本版 baseline 的 V1.1 验收记录为 229 项后端测试；V1.2 需保持 V1.1 回归通过并补充新测试。
 
 ### Step 1 文档
 
-- [V1_2_AUTHORIZATION_DESIGN.md](V1_2_AUTHORIZATION_DESIGN.md)：现状与缺口、角色/页面权限、三层权限、授权生命周期、Token 归属、数据库增量、并发/事务、审计、页面、兼容与非目标。
-- [V1_2_AUTHORIZATION_API.md](V1_2_AUTHORIZATION_API.md)：ADMIN 授权接口、USER 自助接口、管理端 Token 调整、错误码、分页/版本、审计和兼容。
-- [V1_2_AUTHORIZATION_ACCEPTANCE_PLAN.md](V1_2_AUTHORIZATION_ACCEPTANCE_PLAN.md)：32 项验收矩阵、H2/MySQL/浏览器层次、迁移、并发和回归出口。
+- [V1_2_AUTHORIZATION_DESIGN.md](V1_2_AUTHORIZATION_DESIGN.md)：现状与缺口、角色/页面权限、三层权限（含独立 `allowTableInfo`）、授权生命周期、Token 归属、数据库增量（含当前指针复合外键）、锁外元数据校验与锁/版本矩阵、table-info 执行链、审计、页面、兼容与非目标。
+- [V1_2_AUTHORIZATION_API.md](V1_2_AUTHORIZATION_API.md)：ADMIN 授权接口、USER 自助接口、管理端 Token 调整、独立 table-info 接口/DDL/样本/最终权限、错误码、分页/版本、审计和兼容。
+- [V1_2_AUTHORIZATION_ACCEPTANCE_PLAN.md](V1_2_AUTHORIZATION_ACCEPTANCE_PLAN.md)：49 项验收矩阵、H2/MySQL/浏览器层次、迁移、并发和回归出口；含 table-info、历史默认值、复合外键、锁/版本和重查场景。
 
-Step 1 的 review 确认项见设计文档第 13 节（例如 `/api/me` 是否仅 USER、是否允许给 ADMIN 建授权、ADMIN Token 管理边界、USER 自助审计、固定 `json` 插件、数据源停用/重新启用语义、ADMIN Token 创建人停用语义、USER 是否显示授权历史）。评审通过后再进入 Step 2；当前未运行 V1.2 新功能测试，未修改现有 Java/Vue/SQL/部署文件。
+Step 1 的设计/契约 review 修复已完成；8 个原确认项按用户答复冻结，见设计文档第 13 节，不再等待逐项确认。当前只等待本次文档修复的 re-review，评审通过后再进入 Step 2；当前未运行 V1.2 新功能测试，未修改现有 Java/Vue/SQL/部署文件，未改服务器/数据库。
