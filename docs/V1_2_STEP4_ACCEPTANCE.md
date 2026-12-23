@@ -37,7 +37,7 @@
 命令（`backend`）：`.\mvnw.cmd -q test`。
 
 - **57 个 H2 测试类、294 项通过，0 失败、0 错误。**
-- 构成为 V1.1 229 + Step 2 20 + Step 3 18 + Step 4 25。
+- 构成为 V1.1 229 + Step 2 20 + Step 3 20 + Step 4 25。
 - Step 4 新增 25 项：
   - `Step4RuntimeAuthorizationTests`：5（ADMIN/USER 数据源上限、owner/grant/version、物理表交集、角色提升、未知归属/坏配置、源停用）。
   - `TableInfoApiTests`：8（结构/DDL/有效权限、样本 0/10/11、仅 table-info/SELECT-only、缺失/越权 403、大小写、USER 运行时失效、严格 JSON/认证、BLOB 样本、整体预算、源停用、TABLE_INFO 日志/无管理审计/last_used_at）。
@@ -90,3 +90,22 @@
 - table-info 原生 DDL 只对 MySQL 兼容方言使用 `SHOW CREATE TABLE`；其他方言走有界 JDBC 元数据参考 DDL，视图无原生 DDL 时返回 NONE；`ddlExact=true` 不保证迁移完整复制索引/触发器/分区等关联对象。
 - MySQL 验证使用单实例、随机临时 schema；未验证真实多实例/集群。
 - 未声称控制 JDBC 驱动内部预取内存；只保证网关读取/构造/响应预算。
+
+## Step 4 review 直接修复
+
+基线 a66a5d0；未改 V1～V8、版本号、前端静态产物和运行服务器。
+
+1. 修正复合主键顺序：读取 JDBC KEY_SEQ 排序，ResolvedTable 保留顺序，table-info primaryKeys 与元数据参考 DDL 共用该顺序。主键成员判断保持不变。非法/重复 KEY_SEQ 拒绝，不输出伪造顺序。
+2. 修正 includeSample 省略行为：缺省填 false；显式 null、字符串、未知字段、重复字段及尾随 JSON 仍由严格解析器拒绝。
+3. 新增 H2 全链路复合主键 (C,A)、无主键表测试；两者均省略 includeSample，验证默认不取样本。新增真实 MySQL 结构化主键顺序与原生 DDL 一致性测试。
+4. 更正上文 Step 3 测试增量为 20；原总数 294 正确，原分项写 18 有误。
+
+最终验证：
+- 后端全量 296 tests，0 failures / errors / skipped，退出码 0。
+- verify-v12-step4-mysql.ps1：退出码 0，RESULT=PASS；MySqlStep4IT 5 项、MySqlUserTokenIT 3 项均通过。使用隔离临时 schema，脚本负责清理；包含脚本既有迁移基线验证。
+- 隔离源码副本 package：退出码 0，JAR 31,502,535 bytes。
+- SHA-256：FD6787D76AA9EF6D0AE4AA640787583F3ECE995636D438E5B4336A5FAC93DB45。
+- git diff --check 通过。
+- 未重跑其他历史 MySQL 专项；未做新版浏览器验收；未推送、部署或停止既有运行进程。
+
+下一步执行说明：V1_2_STEP5_EXECUTION_PLAN.md。Step 4 后端修复验证通过，允许进入 Step 5 前端开发；整体 V1.2 仍需 Step 5/6，不代表可直接发布。

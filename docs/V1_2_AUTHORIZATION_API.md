@@ -535,7 +535,7 @@ Content-Type: application/json
 
 字段规则：
 
-- `columns` 是结构化列信息：沿用现有列元数据并增加 `primaryKey` 布尔标记；`primaryKeys` 单独列主键列名数组；`table` 是经真实元数据解析后的物理对象。
+- `columns` 是结构化列信息：沿用现有列元数据并增加 `primaryKey` 布尔标记；`primaryKeys` 按 JDBC KEY_SEQ 升序列出主键列名数组；元数据参考 DDL 使用同一顺序，不按表列顺序或列名字母排序；`table` 是经真实元数据解析后的物理对象。
 - `ddl` 是**参考 DDL**，只读展示，不能执行，也不保证可直接用于迁移；`ddlSource` 值恒定冻结为：
   - `DATABASE`：从目标方言读取到原生 DDL；`ddlExact=true`；
   - `JDBC_METADATA`：由 JDBC 元数据生成参考 DDL；`ddlExact=false`；

@@ -102,10 +102,8 @@ public class ReferenceDdlProvider {
             appendColumn(ddl, table, table.columns().get(i), dbType);
         }
         List<String> primaryKeyColumns = new ArrayList<>();
-        for (ColumnMetadata column : table.columns()) {
-            if (table.primaryKeys().contains(column.columnName())) {
-                primaryKeyColumns.add(table.sqlColumn(column.columnName()));
-            }
+        for (String column : table.primaryKeyColumns()) {
+            primaryKeyColumns.add(table.sqlColumn(column));
         }
         if (!primaryKeyColumns.isEmpty()) {
             ddl.append(",\n  PRIMARY KEY (").append(String.join(", ", primaryKeyColumns)).append(")");

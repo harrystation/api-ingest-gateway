@@ -37,7 +37,12 @@ public record ResolvedTable(
 
     public ResolvedTable {
         columns = List.copyOf(columns);
-        primaryKeys = primaryKeys == null ? Set.of() : Set.copyOf(primaryKeys);
+        primaryKeys = primaryKeys == null ? Set.of() : java.util.Collections.unmodifiableSet(new java.util.LinkedHashSet<>(primaryKeys));
+    }
+
+    /** JDBC KEY_SEQ order; membership checks continue using primaryKeys(). */
+    public List<String> primaryKeyColumns() {
+        return List.copyOf(primaryKeys);
     }
 
     public PhysicalTableKey key() {

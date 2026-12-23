@@ -241,7 +241,21 @@ class MySqlStep4IT {
             .andExpect(status().isUnauthorized());
     }
 
-    private Fixture fixture(boolean tableInfo) {
+    @Test
+    void compositePrimaryKeyOrderMatchesNativeDdl() throws Exception {
+        try (Connection connection = DriverManager.getConnection(targetUrl(), mysqlUser, mysqlPassword);
+             Statement statement = connection.createStatement()) {
+            statement.execute("CREATE TABLE COMPOSITE_ORDER (A INT NOT NULL, B INT, C INT NOT NULL, PRIMARY KEY (C, A))");
+        }
+        Fixture fixture = fixture(true, "COMPOSITE_ORDER");
+        finish(startTableInfo(fixture, "{\"table\":\"COMPOSITE_ORDER\"}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.primaryKeys").value(org.hamcrest.Matchers.contains("C", "A")))
+            .andExpect(jsonPath("$.data.ddlSource").value("DATABASE"))
+            .andExpect(jsonPath("$.data.ddl").value(org.hamcrest.Matchers.containsString("PRIMARY KEY (" + (char)96 + "C" + (char)96 + "," + (char)96 + "A" + (char)96 + ")")));
+    }
+    private Fixture fixture(boolean tableInfo) { return fixture(tableInfo, "AI_SCORE"); }
+    private Fixture fixture(boolean tableInfo, String tableName) {
         List<DataOperation> operations = tableInfo
             ? List.of(DataOperation.INSERT, DataOperation.SELECT)
             : List.of(DataOperation.INSERT, DataOperation.SELECT);
@@ -265,13 +279,13 @@ class MySqlStep4IT {
         UserRecord user = userService.create("mysql-step4-user-" + suffix(), "Password123!", "USER", true);
         var grant = grantService.create(user.id(), new com.harrystation.ingest.grant.DataSourceGrantCreateRequest(
             Long.parseLong(dataSource.id()),
-            List.of(new com.harrystation.ingest.token.TableIdentity(targetSchema, null, "AI_SCORE")),
+            List.of(new com.harrystation.ingest.token.TableIdentity(targetSchema, null, tableName)),
             operations,
             tableInfo));
         var token = userTokenService.createForUser(user.id(), new UserTokenCreateRequest(
             "mysql-step4-token-" + suffix(),
             Long.parseLong(dataSource.id()),
-            List.of(new com.harrystation.ingest.token.TableIdentity(targetSchema, null, "AI_SCORE")),
+            List.of(new com.harrystation.ingest.token.TableIdentity(targetSchema, null, tableName)),
             operations,
             tableInfo,
             true,

@@ -31,7 +31,11 @@ public class TableInfoRequestJsonParser {
             throw invalidContract();
         }
         try {
-            return mapper.readValue(json, TableInfoRequest.class);
+            var node = mapper.readTree(json);
+            if (node instanceof tools.jackson.databind.node.ObjectNode object && !object.has("includeSample")) {
+                object.put("includeSample", false);
+            }
+            return mapper.treeToValue(node, TableInfoRequest.class);
         } catch (JacksonException ex) {
             throw invalidContract();
         }

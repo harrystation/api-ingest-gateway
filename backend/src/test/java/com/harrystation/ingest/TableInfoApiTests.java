@@ -45,6 +45,41 @@ class TableInfoApiTests extends Step4TestSupport {
     @Autowired
     private SystemConfigService configService;
 
+    @Test
+    void compositePrimaryKeysFollowKeySequenceInsteadOfColumnOrder() throws Exception {
+        Target target = newTarget(false);
+        try (var connection = java.sql.DriverManager.getConnection(target.url(), "sa", "");
+             var statement = connection.createStatement()) {
+            statement.execute("DROP TABLE AI_SCORE");
+            statement.execute("CREATE TABLE AI_SCORE (A INT NOT NULL, B INT, C INT NOT NULL, PRIMARY KEY (C, A))");
+        }
+        DataSourceResponse source = createDataSource(target, List.of(), true);
+        CreatedToken token = createAdminToken(Long.parseLong(source.id()), List.of(table()), List.of(), true);
+        finish(startTableInfo(token.raw(), "{\"table\":\"AI_SCORE\"}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.primaryKeys").value(Matchers.contains("C", "A")))
+            .andExpect(jsonPath("$.data.columns[0].primaryKey").value(true))
+            .andExpect(jsonPath("$.data.columns[1].primaryKey").value(false))
+            .andExpect(jsonPath("$.data.columns[2].primaryKey").value(true))
+            .andExpect(jsonPath("$.data.ddl").value(Matchers.containsString("PRIMARY KEY (\"C\", \"A\")")));
+    }
+
+    @Test
+    void tableWithoutPrimaryKeyReturnsEmptyArrayAndNoPrimaryKeyClause() throws Exception {
+        Target target = newTarget(false);
+        try (var connection = java.sql.DriverManager.getConnection(target.url(), "sa", "");
+             var statement = connection.createStatement()) {
+            statement.execute("DROP TABLE AI_SCORE");
+            statement.execute("CREATE TABLE AI_SCORE (A INT, B INT)");
+        }
+        DataSourceResponse source = createDataSource(target, List.of(), true);
+        CreatedToken token = createAdminToken(Long.parseLong(source.id()), List.of(table()), List.of(), true);
+        finish(startTableInfo(token.raw(), "{\"table\":\"AI_SCORE\"}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.primaryKeys").isEmpty())
+            .andExpect(jsonPath("$.data.columns[0].primaryKey").value(false))
+            .andExpect(jsonPath("$.data.ddl").value(Matchers.not(Matchers.containsString("PRIMARY KEY"))));
+    }
     @BeforeEach
     void resetSpies() {
         reset(selectExecutor, dataSourceRegistry);

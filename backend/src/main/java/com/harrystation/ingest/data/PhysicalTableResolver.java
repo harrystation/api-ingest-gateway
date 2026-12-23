@@ -190,17 +190,21 @@ public class PhysicalTableResolver {
     }
 
     private Set<String> loadPrimaryKeys(DatabaseMetaData metaData, TableRef table) throws SQLException {
-        Set<String> primaryKeys = new HashSet<>();
+        java.util.SortedMap<Integer, String> primaryKeys = new java.util.TreeMap<>();
         try (ResultSet rs = metaData.getPrimaryKeys(table.catalog, table.schema, table.table)) {
             while (rs.next()) {
                 if (Objects.equals(table.catalog, rs.getString("TABLE_CAT"))
                     && Objects.equals(table.schema, rs.getString("TABLE_SCHEM"))
                     && Objects.equals(table.table, rs.getString("TABLE_NAME"))) {
-                    primaryKeys.add(rs.getString("COLUMN_NAME"));
+                    int sequence = rs.getInt("KEY_SEQ");
+                    String column = rs.getString("COLUMN_NAME");
+                    if (sequence <= 0 || column == null || primaryKeys.putIfAbsent(sequence, column) != null) {
+                        throw new SQLException("Invalid primary key sequence metadata");
+                    }
                 }
             }
         }
-        return primaryKeys;
+        return new java.util.LinkedHashSet<>(primaryKeys.values());
     }
 
     private List<ColumnMetadata> loadColumns(DatabaseMetaData metaData, TableRef table) throws SQLException {

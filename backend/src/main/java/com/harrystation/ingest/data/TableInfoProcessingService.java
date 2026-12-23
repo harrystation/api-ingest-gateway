@@ -211,13 +211,7 @@ public class TableInfoProcessingService {
     }
 
     private static List<String> primaryKeys(ResolvedTable table) {
-        List<String> keys = new ArrayList<>();
-        for (ColumnMetadata column : table.columns()) {
-            if (table.primaryKeys().contains(column.columnName())) {
-                keys.add(column.columnName());
-            }
-        }
-        return keys;
+        return table.primaryKeyColumns();
     }
 
     private static void validateSampleColumns(ResolvedTable table) {
