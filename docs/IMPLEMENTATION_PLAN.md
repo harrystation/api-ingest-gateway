@@ -1,5 +1,7 @@
 # V1.1 实施步骤（8 步）
 
+> V1.1 的 8 步已按既有节奏完成并发布为 `v1.1.0`（当前 HEAD `7538e7f`）；以下内容保留 V1.1 历史记录，仅按发布结果标注 V1.1 完成状态。V1.2 用户数据源授权闭环的六步计划与 Step 1 状态见文末。
+
 状态：按用户指定的 8 步节奏执行；**每一步提交一次，完成一步后停下等待 review，不提前做后续步骤**。  
 实施基线：[docs/ARCHITECTURE_BLUEPRINT.md](ARCHITECTURE_BLUEPRINT.md)  
 接口契约：[docs/API_CONTRACT.md](API_CONTRACT.md)  
@@ -15,8 +17,8 @@ Step 2 管理接口：[docs/DRIVER_DATASOURCE_API.md](DRIVER_DATASOURCE_API.md)
 | 4 | JSON + INSERT 最小链路 | 已完成（已 review） |
 | 5 | 完整 CRUD | 已完成（已 review） |
 | 6 | 完整并发控制 | 已完成（已 review，含 review 修复） |
-| 7 | 后台与运行管理 | 已实现，待 review |
-| 8 | 集成与故障验收 | 未开始 |
+| 7 | 后台与运行管理 | 已完成（V1.1 发布） |
+| 8 | 集成与故障验收 | 已完成（V1.1 发布） |
 
 ## 执行约定
 
@@ -101,3 +103,40 @@ Step 2 管理接口：[docs/DRIVER_DATASOURCE_API.md](DRIVER_DATASOURCE_API.md)
 - 使用隔离、可丢弃的测试 schema，不连接生产库、不清理用户现有库。配置凭据从环境变量注入，不提交密码。
 - 已实际验证（2026-12-22，MySQL 8.3.0）：空 MySQL schema 应用全部迁移并启动；V1 旧结构及代表性旧用户/数据源/API Key 数据升级到当前结构；外键、配置默认值及旧数据转换正确；重复执行不重复迁移、不重置旧 BCrypt 密码哈希；实际打包应用重复启动不重复迁移，修改管理员密码后旧密码登录失败、新密码成功。临时 schema 已删除。可重复执行脚本见 `scripts/verify-mysql-migration.ps1`。
 - 生产 MySQL 配置示例仍需在部署步骤中按环境变量方式补充；本次验证未改动生产配置。
+
+---
+
+## V1.2 用户数据源授权闭环（v1.2.0）
+
+状态：**Step 1 冻结设计，待 review；未开始编码、未创建迁移、未部署。**
+基线：`7538e7f`（`v1.1.0`，迁移 V1～V6）；当前部署状态不变，不修改服务器上的运行文件。
+计划迁移：从 V7 开始；拟拆为 V7（数据源操作上限 + 用户授权历史/当前指针）和 V8（Token 归属/授权关联）；不得修改 V1～V6。
+
+### 六步执行计划
+
+| 步骤 | 内容 | 状态 |
+|---|---|---|
+| 1 | 冻结角色、权限矩阵、授权生命周期、数据增量、接口契约、兼容规则和验收计划 | 设计稿已创建，待 review |
+| 2 | 数据源操作上限、用户授权后端 | 未开始 |
+| 3 | USER 自助 Token（`/api/me/data-sources`、`/api/me/tokens`） | 未开始 |
+| 4 | 数据执行时权限检查（创建/运行两层） | 未开始 |
+| 5 | ADMIN/USER 页面、菜单、归属展示和授权页面 | 未开始 |
+| 6 | 迁移、并发、完整验收和发布记录 | 未开始 |
+
+### 执行约定（V1.2）
+
+- 每一步单独提交；完成后停下等待 review，不自动进入下一步。
+- 第 1 步只写设计和契约，不改业务代码、不新增/修改迁移、不改服务器配置、不改现有数据库、不部署。
+- 权限关系冻结为：`数据源允许操作 ∩ 用户当前有效授权 ∩ Token 自身权限`；表范围同时授权且必须与 Token/请求统一解析为真实 `catalog/schema/table`。
+- 授权修改/撤销使用数据库行锁和版本；授权编辑/撤销会使关联用户 Token 失效，重新授权不恢复旧 Token；不引入 JVM 表锁、全局串行锁或请求状态机。
+- 旧 `/api/insert`、旧 API Key、V1.1 Token 软删除和管理员 Token 保持兼容；数据源上限同样约束旧接口。
+- 不实现应用/组织/租户、自定义角色平台、字段/行级权限、审批流、权限 DSL、集群限流、CRUD 执行链重构。
+- 本版 baseline 的 V1.1 验收记录为 229 项后端测试；V1.2 需保持 V1.1 回归通过并补充新测试。
+
+### Step 1 文档
+
+- [V1_2_AUTHORIZATION_DESIGN.md](V1_2_AUTHORIZATION_DESIGN.md)：现状与缺口、角色/页面权限、三层权限、授权生命周期、Token 归属、数据库增量、并发/事务、审计、页面、兼容与非目标。
+- [V1_2_AUTHORIZATION_API.md](V1_2_AUTHORIZATION_API.md)：ADMIN 授权接口、USER 自助接口、管理端 Token 调整、错误码、分页/版本、审计和兼容。
+- [V1_2_AUTHORIZATION_ACCEPTANCE_PLAN.md](V1_2_AUTHORIZATION_ACCEPTANCE_PLAN.md)：32 项验收矩阵、H2/MySQL/浏览器层次、迁移、并发和回归出口。
+
+Step 1 的 review 确认项见设计文档第 13 节（例如 `/api/me` 是否仅 USER、是否允许给 ADMIN 建授权、ADMIN Token 管理边界、USER 自助审计、固定 `json` 插件、数据源停用/重新启用语义、ADMIN Token 创建人停用语义、USER 是否显示授权历史）。评审通过后再进入 Step 2；当前未运行 V1.2 新功能测试，未修改现有 Java/Vue/SQL/部署文件。

@@ -1,0 +1,142 @@
+# V1.2 用户数据源授权验收计划
+
+状态：**Step 1 冻结稿（计划，尚未执行）**。本步骤只定义验收范围、数据、层次和预期；没有新增测试代码或运行新功能测试。
+
+基线：`7538e7f`（v1.1.0），迁移 V1～V6，V1.1 验收记录 229 项后端测试通过；V1.2 新增 V7/V8 后必须保持 V1.1 行为。
+
+## 1. 验收层次与数据
+
+### 1.1 层次
+
+1. **合同/单元**：DTO、权限集合运算、版本冲突、错误码、审计动作和锁顺序。可用现有 MockMvc/Service 测试和新增测试类。
+2. **H2 集成**：真实 Spring 上下文、MVC、JPA/JDBC、事务、队列和 Token/授权/数据源状态；用 H2 MySQL 模式。
+3. **真实 MySQL**：H2 不能替代迁移、外键、CHECK、唯一约束、行锁、回滚和 MySQL 分页 SQL 验证。
+4. **真实浏览器**：ADMIN 授权页、数据源上限、Token 归属筛选、USER 我的数据源/我的 Token、受限创建/编辑、V1.1 软删除和一次性明文。
+5. **旧接口/迁移**：V1→V8（或 V6→V7/V8）数据保留、旧 API Key、旧 `/api/insert` 数值合同。
+
+### 1.2 标准数据
+
+在隔离、可丢弃的 MySQL schema 和 H2 测试上下文中构造：
+
+- ADMIN：`admin`（已改密）。
+- USER A：`auth_a`，初始无授权。
+- USER B：`auth_b`，初始无授权。
+- 数据源：`sys_test`（另一独立目标库），允许操作默认全四项；另一个只允许 `INSERT`/`DELETE` 的数据源（如 `sys_delete_only`）。
+- 目标表：至少两张表（不同 schema 同名表、同 schema 不同名表），用于验证物理表身份不能按字符串或默认 schema 绕过。
+- 独立 ADMIN 会话 A/B 用于并发授权；独立用户会话 A/B 用于越权。
+
+每次验收必须清理测试 schema；不得连接生产库、不得修改服务器运行文件或读取部署凭据。
+
+## 2. 逐项验收矩阵
+
+| # | 场景 | 预期 | 主要层次 |
+|---|---|---|---|
+| 1 | ADMIN 给 `auth_a` 授权 `sys_test` 的指定表/操作 | 创建成功、当前指针唯一、审计成功同事务；A 的 `/api/me/data-sources` 只显示该数据源/表/操作 | H2、MySQL、浏览器 |
+| 2 | USER 没有授权 | `/api/me/data-sources` 为空；创建 Token 403；管理 API `/api/admin/**` 403；不泄漏管理员数据源/JDBC | H2、MySQL、浏览器 |
+| 3 | 数据源上限为 `INSERT`/`DELETE` | 授权不能保存 `SELECT`/`UPDATE`（400/403 按契约）；Token 也不能选择；尝试保存失败且无部分授权 | H2、MySQL |
+| 4 | 用户 Token 不超出授权表/操作 | 用授权范围创建成功；请求授权外数据源/表/操作在创建/编辑/数据调用均拒绝（401/403 按契约）；数据库无未授权写入 | H2、MySQL |
+| 5 | A 与其他用户 Token | A 不能读取、编辑、轮换、撤销、软删除 B 的 Token；统一 404，不泄漏存在性；B 的 Token 不受影响 | H2、MySQL、浏览器 |
+| 6 | USER 伪造 `userId`、归属类型、授权 ID | 请求体中出现归属/授权字段被 400 拒绝；服务端从会话取归属；不能改变 Token 类型/归属/授权 | H2、MySQL |
+| 7 | USER 元数据接口 | 只返回授权表/列；查询未授权表、跨 schema、大小写/默认 schema 变体被拒绝；没有 JDBC/连接用户名/密码/连接池 | H2、MySQL、浏览器 |
+| 8 | 编辑授权 | 授权版本递增；该授权关联的现有用户 Token 全部撤销；改回原范围后旧 Token 不恢复；新 Token 才能使用新范围 | H2、MySQL |
+| 9 | 撤销后重新授权 | 旧授权保留历史、撤销不可恢复；新授权新 id；旧 Token 仍无效；必须重新创建 Token | H2、MySQL |
+| 10 | 用户停用/重新启用 | 停用使用户会话失效并撤销该用户归属 Token；重新启用不恢复旧 Token；角色变化不自动扩大 Token 权限 | H2、MySQL、浏览器 |
+| 11 | 排队期间收回权限 | 排队任务在 worker 执行前被拒，目标库无写入；已开始/已提交事务不被承诺强行回滚 | H2、MySQL（真实锁/队列） |
+| 12 | Token 创建/轮换与授权修改并发 | 授权行锁/版本串行化；授权修改后旧 Token 不可用；新建/轮换 Token 不能绕过新授权；不出现有效越权凭据 | H2、MySQL 并发 |
+| 13 | 两个 ADMIN 并发授权 | 同一用户/同一数据源只能一条当前授权，另一个冲突；不同数据源可并行；历史/当前指针不重复 | H2、MySQL |
+| 14 | 数据源操作上限收缩 | 旧 Token、旧 API Key、旧 `/api/insert` 不能执行被移除操作；数据源上限扩大不自动给 Token 增加操作 | H2、MySQL |
+| 15 | V1.1 升级 | 旧数据源默认四种 CRUD；旧 ADMIN Token 保持 ADMIN；旧 API Key 保持旧语义/数值合同；V6 归档 Token 历史保留；V1.1 管理页面原有 Token 软删除可用 | H2、MySQL、浏览器 |
+| 16 | H2 与真实 MySQL 迁移/约束 | V1→V7/V8 或 V6→V7/V8 的空库、旧数据、重复启动通过；外键/CHECK/唯一/索引生效；数据保留；重复迁移 0 | H2、MySQL |
+| 17 | 授权业务失败审计 | 授权/Token 业务失败不留下成功审计或部分授权；独立失败审计存在；成功审计与业务同事务 | H2、MySQL |
+| 18 | 成功审计与业务事务 | 成功审计插入失败使授权/Token/用户停用业务回滚；失败审计独立写入；摘要不含密码/JDBC/明文/hash | H2、MySQL |
+| 19 | V1.1 Token 单个/批量软删除 | 只允许已撤销 Token；100 个/批；按 id 排序锁；任一项不合条件整批回滚；归档历史/日志保留；并发重复归档冲突 | H2、MySQL、浏览器 |
+| 20 | 旧 `/api/admin/api-keys` 和 `/api/insert` | 保留旧请求头/格式/数值 code；数据源移除 INSERT 后拒绝；错误仍为旧数值合同 | H2、MySQL |
+| 21 | ADMIN 管理用户 Token | 列表可按归属筛选；可编辑范围内配置/轮换/撤销/软删除；不能改归属/授权/数据源；不能创建归属他人的 Token；轮换保持 USER 归属 | H2、MySQL、浏览器 |
+| 22 | 用户 Token 输入插件 | USER 创建固定 `json`；非 json 被拒绝；管理员 Token 仍保持 V1.1 插件选择 | H2、MySQL |
+| 23 | 授权表真实元数据 | 不存在的表、歧义表、错误 schema/大小写、跨 schema 同名表不能保存为授权；授权表在后续执行中仍经真实元数据解析 | H2、MySQL |
+| 24 | 数据源停用/重新启用与删除 | 停用不自动改写授权/Token，请求失败和队列取消生效；重新启用按当前授权重新可用（默认）；有授权历史时数据源不能物理删除并返回 `DATASOURCE_IN_USE` | H2、MySQL |
+| 25 | 角色变更为 ADMIN | 已有用户授权/Token 不被自动删除或扩展；不再获得新的自助 Token 入口（默认）；ADMIN 可管理、撤销它们 | H2、MySQL、浏览器 |
+| 26 | 缓存/分页/排序/错误码 | 授权/Token 分页 envelope、白名单排序、`status` 过滤、404 防泄漏、409 版本冲突、400 校验、403 权限、401 未认证与当前错误约定一致 | H2、MySQL、浏览器 |
+| 27 | 无敏感信息泄漏 | 所有响应/审计/日志/错误不出现密码、完整 JDBC URL、Token hash、明文或数据库连接用户名；USER 数据源投影不含连接配置 | H2、MySQL、浏览器 |
+| 28 | 数据源操作上限变更审计 | 仅写 `DATASOURCE_UPDATE` 并标出上限变化，不生成/伪装 `DATA_SOURCE_GRANT_REVOKE` | H2 |
+| 29 | USER 首次登录未改密 | `/api/me/**` 返回 403 `PASSWORD_CHANGE_REQUIRED`；改密后才可访问；不能提前创建 Token | H2、Browser |
+| 30 | ADMIN Token 的创建人停用/降级 | 该 ADMIN Token 不自动撤销；仍遵守数据源当前启用/操作上限；显式撤销才失效；创建人只记审计 | H2、MySQL |
+| 31 | 给 ADMIN 新建授权 / ADMIN 调 `/api/me` | 新建授权对 ADMIN 目标拒绝；ADMIN 调用 `/api/me/**` 返回 403；ADMIN 使用 `/api/admin/**` | H2、MySQL |
+| 32 | 已提升为 ADMIN 的 USER 旧授权/旧 Token | 旧 Token 仍按原授权有效且不自动扩大；旧授权可被 ADMIN 读取/撤销/编辑，但不新增自助 Token；新授权目标规则见 #31 | H2、MySQL、Browser |
+
+## 3. 复用已有测试与需要的实现测试
+
+### 3.1 直接复用
+
+- 认证/角色/会话：[AuthApiTests.java](../backend/src/test/java/com/harrystation/ingest/auth/AuthApiTests.java)、[AuthRefreshRaceTests.java](../backend/src/test/java/com/harrystation/ingest/auth/AuthRefreshRaceTests.java)、[AuthLoginLockoutTests.java](../backend/src/test/java/com/harrystation/ingest/auth/AuthLoginLockoutTests.java)、[AuthCookiesTests.java](../backend/src/test/java/com/harrystation/ingest/auth/AuthCookiesTests.java)、[LastAdminConcurrencyTests.java](../backend/src/test/java/com/harrystation/ingest/auth/LastAdminConcurrencyTests.java)、[MySqlLastAdminIT.java](../backend/src/test/java/com/harrystation/ingest/auth/MySqlLastAdminIT.java)。
+- Token/生命周期/轮换原子性：[ApiTokenApiTests.java](../backend/src/test/java/com/harrystation/ingest/token/ApiTokenApiTests.java)、[ApiTokenRotationAtomicityTests.java](../backend/src/test/java/com/harrystation/ingest/token/ApiTokenRotationAtomicityTests.java)、[Step8ContractTests.java](../backend/src/test/java/com/harrystation/ingest/Step8ContractTests.java)、[MySqlStep8IT.java](../backend/src/test/java/com/harrystation/ingest/MySqlStep8IT.java)。
+- 数据执行/表解析/队列重查：[DataApiTests.java](../backend/src/test/java/com/harrystation/ingest/data/DataApiTests.java)、[DataCrudTests.java](../backend/src/test/java/com/harrystation/ingest/data/DataCrudTests.java)、[DataQueueTests.java](../backend/src/test/java/com/harrystation/ingest/data/DataQueueTests.java)、[DataSchedulingHttpTests.java](../backend/src/test/java/com/harrystation/ingest/data/DataSchedulingHttpTests.java)、[DataWriteTransactionTests.java](../backend/src/test/java/com/harrystation/ingest/data/DataWriteTransactionTests.java)。
+- 数据源/连接池/故障：[DriverAndDataSourceApiTests.java](../backend/src/test/java/com/harrystation/ingest/DriverAndDataSourceApiTests.java)、[DataSourceLifecycleRaceTests.java](../backend/src/test/java/com/harrystation/ingest/datasource/DataSourceLifecycleRaceTests.java)、[Step8FaultInjectionTests.java](../backend/src/test/java/com/harrystation/ingest/Step8FaultInjectionTests.java)。
+- 审计事务：[Step7AuditTransactionTests.java](../backend/src/test/java/com/harrystation/ingest/Step7AuditTransactionTests.java)、[Step7AuditRedactionTests.java](../backend/src/test/java/com/harrystation/ingest/Step7AuditRedactionTests.java)、[Step7ManagementTests.java](../backend/src/test/java/com/harrystation/ingest/Step7ManagementTests.java)。
+- 旧接口：[LegacyInsertBaselineTests.java](../backend/src/test/java/com/harrystation/ingest/LegacyInsertBaselineTests.java)、[LegacyIngestExceptionHandlerTests.java](../backend/src/test/java/com/harrystation/ingest/LegacyIngestExceptionHandlerTests.java)、[LegacyUserMigrationTests.java](../backend/src/test/java/com/harrystation/ingest/LegacyUserMigrationTests.java)。
+- 事务/锁/MySQL：[MySqlConcurrencyIT.java](../backend/src/test/java/com/harrystation/ingest/data/MySqlConcurrencyIT.java)、[MySqlCrudIT.java](../backend/src/test/java/com/harrystation/ingest/data/MySqlCrudIT.java)、[MySqlTableTransactionIT.java](../backend/src/test/java/com/harrystation/ingest/data/MySqlTableTransactionIT.java)、[MultiAccountMysqlIT.java](../backend/src/test/java/com/harrystation/ingest/auth/MultiAccountMysqlIT.java)。
+
+### 3.2 必须新增的实现测试（Step 2～6）
+
+- 授权 API：ADMIN 创建/列表历史/详情/编辑版本冲突/撤销/重新授权；目标用户角色/用户或数据源不存在/表未找到/操作超上限；当前授权唯一；历史保留。
+- 用户 Token API：USER 自身隔离、A/B 越权 404、伪造 owner/grant 字段、创建/编辑/轮换授权收缩、无授权、数据源停用、输入插件固定、soft delete 批量回滚。
+- 数据执行：用户 Token 在表/操作/数据源上限三层交集；排队后授予撤销、用户停用、授权版本变化、Token 轮换并发；旧 API Key 的 INSERT 上限。
+- 并发：两个 ADMIN 同时创建授权、同时编辑授权、授权编辑与 Token 创建/轮换、用户停用与 Token 创建/轮换、授权编辑与管理员 Token 操作。
+- 迁移：H2/MySQL 的 V1→V8 或 V6→V7/V8；数据源默认 CRUD、管理员 Token 回填 ADMIN、旧 API Key、V6 归档、CHECK/外键/唯一、重复启动。
+- 审计：授权/Token/用户停用成功同事务；授权或 Token 创建失败无成功审计；成功审计写入失败回滚业务；USER 自助审计 actor 为 USER；摘要脱敏。
+- 页面：ADMIN 授权页、数据源上限字段、Token 归属筛选、USER 我的数据源/我的 Token、受限创建/编辑/轮换、批量软删除、无授权提示、无连接信息。
+
+## 4. 迁移与升级验证
+
+1. H2：新建 V1→V8、旧数据 V1→V8、V6→V7→V8、重复启动。检查字段默认值、约束、外键、当前授权指针唯一性、历史授权。
+2. 真实 MySQL：同一套迁移，使用隔离 schema 和专用账号；不能只验证 H2。
+3. 升级数据：
+   - 旧 `data_source` 获得四项操作；
+   - 旧 `api_token` 全为 ADMIN、owner/grant 为空；
+   - 旧 `api_key` 仍保留，旧 `/api/insert` 行为不变；
+   - V6 归档 Token 仍隐藏但历史保留；
+   - 旧用户角色/停用状态不被改写。
+4. 迁移后执行一次 V1.1 回归，确认旧管理页面、旧 API Key、旧 `/api/insert` 数值错误不倒退。
+5. 迁移失败/重复/中断时，不留下半迁移的约束或没有回填的数据源；以 Flyway 事务/脚本边界和迁移测试为准。
+
+## 5. 并发验证方法
+
+- H2 和真实 MySQL 各做至少：
+  - 两个 ADMIN 各自在一个事务/请求中给同一 USER/同一数据源创建授权，断言仅一个当前授权、另一个冲突。
+  - 授权编辑与用户 Token 创建/轮换并发，断言没有在新版本/撤销后仍可用的 Token。
+  - 用户停用与 Token 创建/轮换并发，断言停用后没有可用用户 Token。
+  - Token 数据面排队后撤销授权/停用用户，断言 worker 执行前拒绝且目标库 0 行。
+  - 数据源操作上限收缩与已有 Token 调用，断言被移除操作返回拒绝。
+- 使用真实线程/请求屏障，不使用凭经验的重试掩盖竞争；如果测试需要重复，记录重复次数和失败样本。
+- 不引入 JVM 表锁/全局锁/状态机；不得通过“所有写串行化”实现结果。
+
+## 6. 浏览器验收
+
+- ADMIN：
+  1. 新建/编辑/撤销用户授权；编辑前看到 Token 失效提示；版本冲突提示。
+  2. 数据源配置能看到并保存允许操作上限；超出上限的授权选项不可选。
+  3. Token 页可按归属用户/类型筛选；用户 Token 归属/数据源只读；管理端创建 Token 仍为 ADMIN。
+  4. V1.1 有效/已撤销/全部筛选、单个/批量软删除、一次性明文保持。
+- USER：
+  1. 登录后看到“我的数据源/我的 Token”，看不到管理菜单。
+  2. 无授权时明确提示联系管理员；有授权时只显示安全投影。
+  3. 创建 Token 时只显示授权数据源/表/操作；无法提交超出范围。
+  4. 查看/编辑/轮换/撤销/软删除自己的 Token；看不到他人 Token；不能改归属/数据源。
+  5. 数据源上限收缩/授权修改后刷新页面显示当前有效范围/失效提示。
+- 真实 Edge 运行并使用脱敏截图；不把管理员密码、JDBC 配置或 Token 明文写入截图/报告。
+
+## 7. 回归与验收出口
+
+V1.2 全部完成（Step 6）前，必须满足：
+
+- V1.1 既有后端测试全部通过，且 V1.2 新测试通过；真实 MySQL 专项测试通过。
+- H2/MySQL 迁移通过；V1.1 升级数据保留，旧 ADMIN Token/API Key 行为符合兼容策略。
+- ADMIN/USER 真实浏览器流程通过；V1.1 软删除/一次性明文不回归。
+- 授权/Token 的用户隔离、表/操作/数据源上限、撤销/重新授权、用户停用、排队重查、并发、审计/脱敏均有证据。
+- 明确记录未验证项（真实多实例、真实用户物理删除、真实生产备份工具等不因 V1.2 自动变成已验证）。
+
+## 8. 执行边界
+
+- 本步骤不写测试代码、不运行新功能测试、不改数据库/服务器。
+- 每一步实现完成后只做该步骤的合同/集成/真实 MySQL/浏览器所需的测试，并单独提交等待 review。
+- 第 6 步汇总最终测试数量、迁移、并发、浏览器、审计和未验证项；全量结果必须在验收记录中给出 commit、命令、退出码和实际计数。

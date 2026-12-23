@@ -1,0 +1,496 @@
+# V1.2 用户数据源授权设计
+
+状态：**Step 1 冻结稿（设计评审中，尚未实现）**。本文件只描述设计、现状和边界；本步骤没有业务代码、数据库迁移、服务器配置或部署变更。
+
+基线与版本：
+
+- 仓库：`https://github.com/harrystation/api-ingest-gateway`
+- 基线提交：`7538e7f`，标签 `v1.1.0`，迁移 `V1`～`V6`
+- 计划版本：`v1.2.0`
+- V1.1 验收记录：[V1_1_ACCEPTANCE.md](V1_1_ACCEPTANCE.md)（记录显示后端全量 229 项、真实 MySQL Token API 11 项通过；本步骤未重跑测试）
+- 本步骤不修改 `V1`～`V6`，不重做 V1.0/V1.1 的修复、Token 软删除、页面标题或部署配置
+
+关联文档：[V1.2 API 契约](V1_2_AUTHORIZATION_API.md)、[V1.2 验收计划](V1_2_AUTHORIZATION_ACCEPTANCE_PLAN.md)。
+
+## 1. 目标与非目标
+
+目标链路：
+
+> ADMIN 创建用户 → 配置数据源操作上限 → 授权用户使用指定数据源、表和操作 → USER 创建自己的 Token → 应用使用该 Token 执行 CRUD。
+
+实际权限：
+
+```text
+数据源操作上限
+∩ 用户当前有效授权（数据源、表、操作）
+∩ Token 自身权限
+```
+
+表权限：
+
+```text
+用户当前授权表
+∩ Token 自身允许表
+```
+
+本版不实现：应用、组织、租户、自定义角色平台、角色继承、字段级/行级权限、审批流、复杂权限 DSL、集群全局限流、CRUD 执行链重构、元数据缓存、endpoint 模板、用户物理删除、Token 输入插件自助选择、数据源/用户/Token 的物理删除。
+
+## 2. 现状与缺口（基于 `7538e7f` 实际代码）
+
+### 2.1 实际实现
+
+| 模块 | 当前实际行为 | 关键位置 |
+|---|---|---|
+| 角色与登录 | 只有 `ADMIN`/`USER`；`AuthUser` 从 JWT 的 `sub` 重读数据库用户和角色；`token_version` 用于改密、停用、角色变更后让 access token 失效 | [AdminAuthInterceptor.java](../backend/src/main/java/com/harrystation/ingest/auth/AdminAuthInterceptor.java)、[UserService.java](../backend/src/main/java/com/harrystation/ingest/auth/UserService.java)、[UserRepository.java](../backend/src/main/java/com/harrystation/ingest/auth/UserRepository.java) |
+| 路由保护 | `AdminAuthInterceptor` 只匹配 `/api/admin/**`、`/api/auth/me`、`/api/auth/change-password`；`/api/admin/**` 对 USER 返回 403；没有 `/api/me` 路由 | [WebConfig.java](../backend/src/main/java/com/harrystation/ingest/config/WebConfig.java)、[AuthController.java](../backend/src/main/java/com/harrystation/ingest/auth/AuthController.java) |
+| 用户停用/角色 | 停用、角色变更使 access token 和 refresh 失效；**不处理任何机器 Token**；没有用户物理删除接口 | [UserService.java](../backend/src/main/java/com/harrystation/ingest/auth/UserService.java)、[UserRepository.java](../backend/src/main/java/com/harrystation/ingest/auth/UserRepository.java) |
+| 数据源 | CRUD、按 `version` 乐观锁、停用/启用、连接测试、表列元数据、删除前检查 token/endpoint/API Key 引用；没有允许操作字段；没有用户授权关系 | [DataSourceController.java](../backend/src/main/java/com/harrystation/ingest/datasource/DataSourceController.java)、[DataSourceService.java](../backend/src/main/java/com/harrystation/ingest/datasource/DataSourceService.java)、[DataSourceRecord.java](../backend/src/main/java/com/harrystation/ingest/datasource/DataSourceRecord.java) |
+| 数据源响应 | 管理端返回脱敏后的 JDBC URL、原始 `username`、`hasPassword`；不返回密码密文；没有 USER 投影 | [DataSourceResponse.java](../backend/src/main/java/com/harrystation/ingest/datasource/DataSourceResponse.java)、[JdbcUrlPolicy.java](../backend/src/main/java/com/harrystation/ingest/datasource/JdbcUrlPolicy.java) |
+| Token | 全部在 `/api/admin/tokens`；没有 owner、owner type、grant、grant version；创建/更新/轮换只校验 DS 存在/启用、插件、允许表和操作，未校验表真实存在或 DS 操作上限；所有写操作使用 `SELECT ... FOR UPDATE`，没有 token `version`；`lastUsedAt` 从未更新 | [ApiTokenController.java](../backend/src/main/java/com/harrystation/ingest/token/ApiTokenController.java)、[ApiTokenService.java](../backend/src/main/java/com/harrystation/ingest/token/ApiTokenService.java)、[ApiTokenRepository.java](../backend/src/main/java/com/harrystation/ingest/token/ApiTokenRepository.java) |
+| Token 软删除 | V6 的 `api_token_archive` 只是隐藏标记；`api_token` 行、hash、配置、调用日志保留；归档前必须已撤销；归档 Token 仍计数据源引用；`findByTokenHash` 不排除归档行，但因为已撤销而不会通过认证 | [V6__token_archive.sql](../backend/src/main/resources/db/migration/V6__token_archive.sql)、[ApiTokenRepository.java](../backend/src/main/java/com/harrystation/ingest/token/ApiTokenRepository.java) |
+| 数据面 | `/api/v1/data` 入口按 hash 认证并排队；worker 通过 `authenticateById` 重读 Token，检查 DS/插件是否变化、操作、DS 启用，再用真实元数据解析表；排队后权限变化会被重查；执行开始后没有再次检查 | [DataController.java](../backend/src/main/java/com/harrystation/ingest/data/DataController.java)、[DataProcessingService.java](../backend/src/main/java/com/harrystation/ingest/data/DataProcessingService.java)、[ApiTokenScopeService.java](../backend/src/main/java/com/harrystation/ingest/token/ApiTokenScopeService.java)、[PhysicalTableResolver.java](../backend/src/main/java/com/harrystation/ingest/data/PhysicalTableResolver.java) |
+| 表解析 | 允许表与请求表都经 JDBC 元数据解析到真实 `catalog/schema/table`；省略 catalog/schema 不是通配符；授权使用解析后的真实标识 | [PhysicalTableResolver.java](../backend/src/main/java/com/harrystation/ingest/data/PhysicalTableResolver.java) |
+| 旧接口 | `/api/insert` 只用旧 `api_key`（`X-API-Key`），仅 INSERT；没有操作上限、归属、过期、撤销；V2 同时保留 `api_key` 并把旧行复制成 `api_token`，两套凭据都可独立使用 | [ApiKeyService.java](../backend/src/main/java/com/harrystation/ingest/apikey/ApiKeyService.java)、[IngestService.java](../backend/src/main/java/com/harrystation/ingest/ingest/IngestService.java)、[V2__v11_foundation.sql](../backend/src/main/resources/db/migration/V2__v11_foundation.sql) |
+| 审计 | `admin_audit_log` 记录 ADMIN 的 `/api/admin/**` 写操作；成功审计在业务事务内，失败/未建模操作由 `AdminAuditInterceptor` 兜底；USER 自助操作没有审计上下文 | [AdminAuditInterceptor.java](../backend/src/main/java/com/harrystation/ingest/audit/AdminAuditInterceptor.java)、[AdminAuditService.java](../backend/src/main/java/com/harrystation/ingest/audit/AdminAuditService.java) |
+| 前端 | 路由守卫把任何 `role !== ADMIN` 送到 `/no-access`；菜单无条件显示全部管理项；Token/数据源/用户页面没有归属、授权或操作上限字段 | [router.js](../frontend/src/router.js)、[AdminLayout.vue](../frontend/src/layout/AdminLayout.vue)、[TokensView.vue](../frontend/src/views/TokensView.vue)、[DataSourcesView.vue](../frontend/src/views/DataSourcesView.vue) |
+| 迁移 | `sys_user`、`data_source`、`api_key`、`api_token`、`data_call_log`、`admin_audit_log` 等现有结构；V6 只增加归档标记表 | [V1__init.sql](../backend/src/main/resources/db/migration/V1__init.sql)、[V2__v11_foundation.sql](../backend/src/main/resources/db/migration/V2__v11_foundation.sql)、[V6__token_archive.sql](../backend/src/main/resources/db/migration/V6__token_archive.sql) |
+
+### 2.2 与本设计的缺口
+
+1. `api_token` 只是 ADMIN 全局资源，没有归属用户、归属类型、关联授权或授权版本；USER 无法自助创建、查看、编辑、轮换、撤销或软删除 Token。
+2. 没有用户数据源授权模型；`data_source` 没有允许操作上限；管理员创建 Token 时无法把表/操作限制在某个用户范围内。
+3. 当前 Token 的表/操作只在执行 worker 解析，创建/更新只做语法和插件校验；用户自助场景必须在创建和运行两层都校验用户授权。
+4. 当前用户停用只处理会话，不处理机器 Token；角色变更同样不处理机器 Token。V1.2 必须明确用户 Token 生命周期，同时不把“创建人”当“归属用户”。
+5. 当前数据面 worker 只重查 Token、数据源和插件，不带用户身份，也没有授权版本；排队后的授权收缩、用户停用、授权修改必须在这里重新检查。
+6. 当前 `DataSourceResponse` 暴露管理连接信息；当前没有用户侧只读数据源/表/列投影。新 USER 接口必须使用独立投影，不能复用 admin 列表。
+7. 当前旧 `api_key` 无操作上限、无归属；数据源上限收缩后必须同时约束旧 `/api/insert` 和旧 API Key。
+8. 当前审计拦截器只覆盖 `/api/admin/**`；如果 USER 自助 Token 操作需要“创建人”审计，必须增加 USER 命名空间的审计上下文，不能让它静默丢失。
+9. 当前没有用户物理删除；只有停用。V1.2 不新增物理删除用户，也不能把停用冒充物理删除。
+10. `last_used_at` 未更新、数据调用日志不含 owner/catalog/schema；这些是现有已知限制，V1.2 不扩大为数据调用链重构。
+
+## 3. 角色与页面权限
+
+继续只使用 `ADMIN`、`USER`，不增加自定义角色、角色继承或通用 RBAC 平台。
+
+| 能力 | ADMIN | USER |
+|---|---|---|
+| 登录、退出、改自己的密码 | 可以 | 可以 |
+| 访问 `/api/admin/**` | 可以（除 mustChange 场景） | 不可以，403 |
+| 管理用户、角色、停用、重置密码 | 可以 | 不可以 |
+| 管理驱动、数据源、恢复连接测试、数据源操作上限 | 可以 | 不可以 |
+| 查看、新增、编辑、撤销数据源授权 | 可以 | 不可以 |
+| 查看全部 Token 及归属用户 | 可以 | 不可以 |
+| 管理全部 Token（含用户归属 Token） | 可以 | 不可以 |
+| 查看自己的授权范围 | 不作为主要入口；使用管理页面 | 可以 |
+| 创建/编辑/轮换/撤销/软删除自己的用户 Token | 不作为主要入口；管理页面管理全部 | 可以 |
+| 查看其他用户 Token | 可以 | 不可以 |
+| 查看数据库密码、JDBC URL、连接用户名 | 可以（管理端仍脱敏显示） | 不可以 |
+| 查看全局日志、审计、设置、运行状态 | 可以 | 不可以 |
+
+权限矩阵的实现原则：
+
+- 前端隐藏菜单只是交互控制；所有边界必须由后端执行。
+- `ADMIN` 通过现有 `/api/admin/**` 管理全部 Token。用户 Token 的归属、归属类型和关联授权不能被管理端改成任意值；ADMIN 可以编辑自身权限范围内的配置、轮换、撤销、软删除用户 Token。
+- `USER` 通过新 `/api/me/**` 自助管理自己的 Token；`/api/me/**` 需要 USER 会话且已完成首次改密，ADMIN 走管理端。该选择留作评审确认项（见第 13 节）。
+- 新建授权目标必须是 `USER` 账户；已有授权的账户后来提升为 ADMIN 时保留授权/Token，不再新增自助 Token，ADMIN 可读取/编辑/撤销。
+- 页面结构：ADMIN 增加“用户与授权”折叠菜单（“用户管理”保留，“数据源授权”新增），数据源配置增加 CRUD 上限；USER 只有“我的数据源”“我的 Token”以及现有改密/退出。
+- 用户被提升为 ADMIN、降级或其他角色变化，不改变已存在 Token 的归属类型、归属用户或 Token 权限；角色本身不扩大数据范围。
+
+## 4. 三层权限
+
+### 4.1 数据源操作上限
+
+- `data_source` 新增允许操作集合，取值 `INSERT/SELECT/UPDATE/DELETE`。
+- 现有数据源在迁移时填充全部四种操作，避免升级后突然中断现有 Token/旧 API Key。
+- 新建数据源未提供该字段时默认全部四种；显式空集合拒绝保存。整体停用仍使用现有 `enabled`。
+- 该上限是数据源对所有调用方式的共同上限：管理员 Token、用户 Token、旧 `/api/insert` 和旧 API Key 都必须遵守。
+- 上限收缩后不静默改写用户授权表/操作或 Token 配置；运行时取交集，页面显示当前有效范围。
+- 上限扩大不会自动给授权或 Token 增加它自身没有的操作。
+
+### 4.2 用户数据源授权
+
+每份历史授权包含：
+
+- 用户、数据源。
+- 允许的真实物理表集合（规范化后的 `catalog/schema/table`，不是字符串前缀、通配符或默认 schema 猜测）。
+- 允许的操作集合；必须非空且是当时数据源操作上限的子集。
+- 版本号；更新/撤销时增加，用于管理端乐观并发检查。
+- 撤销时间；历史记录永久保留。
+
+当前有效授权由一张独立的当前指针表唯一确定：同一用户、同一数据源最多一个当前授权；历史授权可以有多条。当前授权行被撤销后删除指针，历史行保留 `revoked_at`。重新授权创建新的历史行和新的指针行，不能复用旧授权 id。
+
+### 4.3 Token 自身权限
+
+- Token 仍保存 `allowed_tables_json`、`allowed_operations_json`；用户 Token 创建时只能选择其当前授权中的数据源、表和操作，且表/操作必须是授权集合的子集。
+- 表授权使用与现有执行链相同的 `PhysicalTableResolver` 规则：授权表、Token 表、请求表统一解析到真实 `catalog/schema/table`。省略 catalog/schema 由连接默认值解析，不能当通配符。
+- 管理员 Token（`owner_type=ADMIN`）保持现有 V1.1 的全局表/操作语义，但必须遵守数据源当前操作上限。
+- 用户 Token（`owner_type=USER`）的权限来源固定为关联授权；不能由客户端请求扩大为授权之外的 DS、表或操作。
+- 授权和 Token 是一个整体“表集合 × 操作集合”，不做每张表不同操作的矩阵。
+
+### 4.4 输入插件
+
+当前唯一输入插件是 `json`，支持四种 CRUD。V1.2 的用户自助 Token 固定使用 `json`，不新增 USER 可选择的插件范围；管理员 Token 保持现有插件选择。这样可以避免在未定义“用户可见输入插件”接口前引入新的授权维度。若后续插件增加，必须重新评审插件与用户授权的关系。
+
+### 4.5 旧 API Key
+
+- 保留 `X-API-Key`、`/api/insert` 请求格式和数值错误合同。
+- 旧 API Key 仍然只有 INSERT 语义，不新增归属用户或用户授权表。
+- 旧 API Key 必须遵守数据源当前操作上限；数据源移除 INSERT 后，旧 `/api/insert` 和旧 API Key 都不得继续写入。
+- V2 已复制的 `api_token` 行和历史 `api_key` 行都继续存在；它们分别遵守相应数据源操作上限。本版不改写 V2 迁移。
+
+## 5. 授权生命周期与语义
+
+### 5.1 创建
+
+- 目标用户必须存在；目标用户可以是停用状态（允许预授权），但用户 Token 创建/轮换在用户停用时必须失败。目标数据源必须存在且处于可连接状态（表元数据验证需要）。表必须在真实 JDBC 元数据中解析成功，操作必须非空且是数据源当前上限的子集。
+- 授权表在保存时规范化并持久化；解析失败、歧义或不存在时拒绝保存。不能只做字符串前缀或默认 schema 猜测。
+- 同一用户/数据源已有当前授权时，新创建返回冲突，不覆盖旧行。
+- 创建成功写管理审计，与授权插入同事务。
+
+### 5.2 编辑
+
+- 只有当前有效授权可编辑；通过版本号做乐观检查，版本不匹配返回 409 `VERSION_CONFLICT`。
+- 只能修改表集合和操作集合；用户、数据源不变。
+- 编辑成功时，**该授权关联的所有用户 Token 在同一事务内失效**。首版规则是直接撤销这些 Token（`revoked_at`），不保留“改回原范围后恢复旧 Token”的语义；用户需要重新创建 Token。
+- 编辑失败（例如表验证失败、操作超出数据源上限）必须整体回滚，不留下成功审计或部分改动。
+- 页面必须在保存前提示“将使该授权下所有现有 Token 失效”。
+
+### 5.3 撤销
+
+- 撤销永久生效，清除当前授权指针；历史行保留。
+- 撤销和关联用户 Token 撤销在同一事务内。
+- 撤销后的授权不能重新启用；重新授权创建新的授权记录和新 id。
+- 撤销操作写审计；不能把撤销授权伪装成“修改数据源上限”。
+
+### 5.4 撤销后重新授权
+
+- 旧用户 Token 指向旧授权 id 和旧版本；旧授权已撤销/无当前指针，旧 Token 即使数据库行存在也不能通过新请求。
+- 重新授权新建授权行；不做旧 Token 的自动恢复、自动重新关联或复用。
+- 当前首版选择“重新创建 Token”，不提供“重新授权 Token”这个模糊操作。
+
+### 5.5 用户停用、启用和删除
+
+- 用户停用沿用现有会话/refresh 失效逻辑，同时撤销该用户归属的所有用户 Token。
+- 重新启用用户不恢复已撤销的用户 Token；旧 Token 仍不可用，用户必须重新创建。
+- 用户物理删除当前不存在；本版不新增。若未来增加物理删除，必须限制为显式迁移操作，不能级联删除历史授权/Token/审计。
+- 管理员 Token 没有用户归属；停用创建该 Token 的管理员不自动撤销它，创建人只作为审计信息。此规则为评审确认项。
+
+### 5.6 数据源停用、上限调整和删除
+
+- 数据源停用沿用现有行为：请求失败、队列取消、连接池退役；不自动改写授权或 Token 行。重新启用后，在授权和数据源上限仍满足时恢复调用。
+- 数据源操作上限调整是数据源的全局能力变化，不等同于撤销用户授权。旧 Token/旧 API Key 立即按新的上限执行；不静默修改用户授权内容。
+- 数据源物理删除继续受现有引用检查约束；新增 `data_source_grant` 历史/当前授权引用和外键。存在任何授权（含已撤销历史）或 Token/API Key 引用时，数据源不能删除，返回 `DATASOURCE_IN_USE`；管理员使用停用而非删除。数据源删除不级联删除授权/Token。
+
+### 5.7 在途请求
+
+- 排队任务在 worker 开始时按现有链重新读取 Token、授权、用户和数据源；撤销授权/停用用户后，尚未开始的排队任务必须拒绝，目标库不得写入。
+- 已经执行或已经提交的事务不承诺被撤销操作强行回滚。
+- 不引入 JVM 表锁、全局串行锁、请求状态机或自动重试来实现权限收缩。
+
+## 6. Token 归属、类型和历史兼容
+
+### 6.1 三种信息的职责
+
+- 创建人：审计记录中的操作者，不是权限来源。
+- 归属用户：用户 Token 的权限控制依据；管理端创建/轮换时不得从请求任意指定或修改。
+- 关联授权：用户 Token 的权限来源；记录授权 id 和创建/轮换时的授权版本。
+
+### 6.2 归属类型
+
+- `owner_type=ADMIN`：管理员 Token；没有归属用户、授权 id 或授权版本。历史 ADMIN 创建的 Token 和新建的管理员 Token 都是此类。
+- `owner_type=USER`：用户 Token；必须有归属用户、授权 id、授权版本、数据源；归属用户由服务端登录身份或已有用户 Token 决定。
+- 不允许把创建人自动等同于归属用户；不允许客户端在用户 Token 创建/更新时指定/修改归属类型或归属用户。
+- 不因一个管理员改角色，就把其创建的 Token 改成 USER 类型。
+
+### 6.3 用户 Token
+
+- 只能通过 USER 自助接口创建；服务端从登录会话取得用户 id，再取该用户当前有效授权，校验所选数据源/表/操作。
+- 创建时保存归属用户、授权 id、授权版本；授权版本来自当时锁定的授权行。
+- 标签/名称、输入插件、允许表、允许操作、启用状态、过期时间沿用现有 Token 语义；用户自助输入插件固定 `json`。
+- 用户 Token **不改变归属/数据源/关联授权**；修改这些需要撤销后重新创建。
+- 轮换新建 Token 行，继承归属用户、授权和当前有效配置；重查授权、用户、数据源；旧 Token 在新 Token 创建成功的同一事务中撤销。
+- ADMIN 管理端继续沿用 V1.1 的 `DELETE /api/admin/tokens/{id}` 表示撤销、`POST .../delete` 表示软删除；USER 侧新接口以 `POST /api/me/tokens/{id}/revoke` 表示撤销、`POST /api/me/tokens/{id}/delete` 表示软删除。归档表与历史调用日志保持。
+
+### 6.4 管理端对用户 Token
+
+ADMIN 可以查看、编辑配置范围、轮换、撤销和软删除用户 Token，管理端列表增加归属用户展示/筛选。不能通过管理端请求创建“归属于另一个用户”的 Token，也不能修改归属类型、归属用户、关联授权、数据源（用户 Token 的数据源/授权固定）。管理端创建 Token 始终是 `owner_type=ADMIN`。管理员轮换用户 Token 时，新 Token 继承归属用户/授权，创建人记为管理员审计操作者。
+
+### 6.5 历史兼容
+
+- 迁移后所有现有 `api_token` 行：`owner_type=ADMIN`、`owner_user_id=NULL`、`grant_id=NULL`、`grant_version=NULL`。
+- 不将历史 ADMIN Token 分配给任何 USER；V2 从 `api_key` 复制来的 `api_token` 行同样保持 ADMIN。
+- V1.1 已归档的 Token 行仍是 ADMIN，归档语义不变。
+- 旧 `/api/insert` 和 `api_key` 不增加归属用户；保持旧数值响应。
+- 数据源操作上限对历史管理员 Token 和旧 API Key 生效；默认全部 CRUD 使历史调用不因升级突然中断。
+
+## 7. 数据库增量方案（只设计，不创建 SQL）
+
+### 7.1 迁移边界
+
+- 保持 `V1`～`V6` 原样。新增迁移从 `V7` 开始，计划拆为：
+  - `V7`：数据源操作上限 + 用户授权（历史表 + 当前指针表）。
+  - `V8`：Token 归属类型/归属用户/授权关联/授权版本 + 约束/索引/历史回填。
+- 实际文件名和顺序以各步实现时冻结为准；本步骤不生成迁移文件。
+- H2（MySQL 模式）和真实 MySQL 都必须验证迁移、回填、约束、外键和并发；不能只验证 H2。
+
+### 7.2 `data_source`
+
+新增：
+
+```text
+allowed_operations_json  VARCHAR(255) NOT NULL
+```
+
+- 迁移回填 `["INSERT","SELECT","UPDATE","DELETE"]`；完成后加非空约束。
+- 现有 `version` 继续用于数据源乐观锁，不新增第二个数据源版本。
+- API 请求/响应新增 `allowedOperations`；详见 API 契约。
+- 新建未提供时默认全部四种；显式空集合拒绝。
+
+### 7.3 `data_source_grant`（历史授权）
+
+```text
+id                      BIGINT PK AUTO_INCREMENT
+user_id                 BIGINT NOT NULL  FK sys_user(id)
+data_source_id          BIGINT NOT NULL  FK data_source(id)
+allowed_tables_json     TEXT NOT NULL
+allowed_operations_json VARCHAR(255) NOT NULL
+version                 BIGINT NOT NULL DEFAULT 0
+revoked_at              TIMESTAMP NULL
+created_at              TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+updated_at              TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+```
+
+- 创建/更新时间是实体字段；操作者、来源 IP、traceId 由同事务写入 `admin_audit_log`，不重复伪造“创建人”列。
+- 历史行永不物理删除；重新授权产生新行。
+- `user_id`/`data_source_id` 在授权生命周期中不变；编辑只改表和操作并递增版本。
+- 索引：`(user_id, revoked_at)`、`(data_source_id, revoked_at)`；当前指针表见下。
+- `(id, user_id, data_source_id)` 建立唯一索引，供 Token 复合外键使用。
+
+### 7.4 `data_source_grant_current`（当前授权指针）
+
+```text
+user_id          BIGINT NOT NULL
+data_source_id   BIGINT NOT NULL
+grant_id         BIGINT NOT NULL UNIQUE FK data_source_grant(id)
+created_at       TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+PRIMARY KEY (user_id, data_source_id)
+```
+
+- 主键从数据库层保证“同一用户/同一数据源最多一个当前有效授权”，不依赖“先查不存在再插入”。
+- 撤销授权删除当前指针、在历史行写 `revoked_at`；重新授权插入新历史行并替换指针。
+- 历史表 `data_source_grant` 不需要用可空唯一列去模拟当前唯一性；当前/历史的分离在 H2 和 MySQL 上语义一致。
+- `grant_id` 外键和主键共同约束；数据库不会出现两个当前指针指向同一历史授权。
+
+### 7.5 `api_token`
+
+新增：
+
+```text
+owner_type        VARCHAR(16) NOT NULL DEFAULT 'ADMIN'   -- ADMIN / USER
+owner_user_id     BIGINT NULL FK sys_user(id)
+grant_id          BIGINT NULL FK data_source_grant(id)
+grant_version     BIGINT NULL
+```
+
+约束/索引：
+
+- `owner_type` 只允许 `ADMIN`/`USER`（数据库 CHECK + 应用校验）。
+- `ADMIN`：`owner_user_id`、`grant_id`、`grant_version` 必须同时为 NULL。
+- `USER`：`owner_user_id`、`grant_id`、`grant_version` 必须同时非 NULL。
+- 为 `api_token(grant_id, owner_user_id, data_source_id)` 建复合外键指向 `data_source_grant(id, user_id, data_source_id)`，保证 Token 的归属用户、授权和数据源一致，而不是只做应用层拼接。
+- `owner_user_id` 外键；使用者停用/删除影响见第 5 节。
+- 现有 Token 全量回填为 ADMIN；不得把历史 ADMIN Token 随机分配给用户。
+- V6 归档表不修改；Token 行归档后保留归属/授权/版本历史。
+- `api_token` 不新增 `created_by` 列；创建人由审计记录保存。归属用户不是创建人。
+- 不引入 token `version` 列；现有 Token 写操作继续用行锁。授权版本属于授权和 Token 的关联字段。
+
+### 7.6 不修改/不只改的边界
+
+- 不修改 `api_key` 归属（旧接口仍为全局管理员资源）；只增加数据源操作上限约束。
+- 不修改 `data_call_log` 表结构；历史日志继续通过 `token_id` 关联 Token，Token 行/归档保留。日志缺 owner/catalog/schema 的既有缺口不作为 V1.2 的迁移范围。
+- 不修改 `sys_user` 的物理删除能力；只增加用户 Token 失效语义。
+- 不修改 `endpoint_template`；Token 的 `source_endpoint_template_id` 保持现有未启用状态。
+- 不修改 `V1`～`V6`；不在历史迁移文件中追加 SQL。
+
+### 7.7 数据关系图
+
+```mermaid
+erDiagram
+    sys_user ||--o{ data_source_grant : "被授权"
+    data_source ||--o{ data_source_grant : "授权目标"
+    sys_user ||--o{ data_source_grant_current : "当前授权"
+    data_source ||--o{ data_source_grant_current : "当前授权"
+    data_source_grant ||--o| data_source_grant_current : "当前指针"
+    sys_user ||--o{ api_token : "owner_user_id (USER Token)"
+    data_source ||--o{ api_token : "data_source_id"
+    data_source_grant ||--o{ api_token : "grant_id (USER Token)"
+    api_token ||--o| api_token_archive : "软删除标记"
+    data_call_log }o--o| api_token : "token_id (逻辑关联，无 FK)"
+    data_source ||--o{ api_key : "旧 API Key（无归属）"
+```
+
+文字关系：
+
+- `sys_user` 1—N `data_source_grant`；`data_source` 1—N `data_source_grant`。授权历史永不删除。
+- `data_source_grant_current` 主键 `(user_id, data_source_id)`，`grant_id` 唯一并指向历史表中的当前行；撤销删除指针、保留历史。
+- `api_token` 的 `owner_user_id` 指向 `sys_user`（仅 USER Token）；`grant_id` 与 `owner_user_id`、`data_source_id` 组合校验授权归属；ADMIN Token 的这三个字段为空。
+- `api_token` 的 `data_source_id` 指向数据源；归档使用现有 `api_token_archive`，不删除 Token 行。
+- `data_call_log.token_id` 是历史日志的逻辑关联，当前没有物理 FK；Token 行和归档保留历史。
+- `api_key` 是旧凭据平面，仍只有 `data_source_id`，没有 owner/grant；数据结构不变，只受数据源操作上限约束。
+
+## 8. 权限判断流程
+
+### 8.1 管理端创建管理员 Token / 管理用户 Token
+
+1. 服务端认证 ADMIN 会话（不是机器 Token）。
+2. ADMIN Token 创建：只在 `/api/admin/tokens` 创建 `owner_type=ADMIN`，不查询用户授权；校验数据源存在/启用、数据源当前操作上限、输入插件支持的操作。管理员 Token 的表仍按 V1.1 的 Token 配置语义在运行时通过真实元数据解析，不在本版额外改变其创建校验。
+3. 管理端编辑/轮换用户 Token：先读取已有 Token 的归属用户/授权，按 `用户 → 授权 → Token` 顺序加锁；重新检查归属用户启用、授权仍为当前有效、授权版本匹配，再校验表/操作属于授权和数据源上限。不能改归属类型、归属用户、关联授权或数据源；只能在该授权范围内修改配置、轮换、撤销或软删除。
+4. ADMIN 不能通过管理端创建归属他人的 Token，也不能把 ADMIN Token 改成 USER Token；请求中的归属字段一律不接受。
+5. 成功写同事务审计；失败回滚业务并写失败审计（ADMIN 失败记录沿用现有审计拦截器）。
+
+### 8.2 USER 自助创建/更新/轮换
+
+1. 服务端要求 `/api/me` 会话已登录、角色 USER 且 `mustChangePassword=false`；从会话取得当前用户 id（绝不读取请求中的 `userId`）。
+2. 读取用户当前有效授权；无授权返回拒绝。
+3. 校验请求数据源、表、操作；表解析到真实物理对象；操作属于授权和数据源上限。
+4. 按 `用户 → 授权 → Token` 的锁顺序取得行锁，重新检查用户启用、授权有效性、授权版本。
+5. 写入/更新/轮换 Token；轮换时旧 Token 撤销；同事务写审计。
+6. 明文只在创建/轮换响应出现一次，不写日志/审计。
+
+### 8.3 数据执行（关键）
+
+当前执行链已做 token 重读、DS/插件检查、操作检查、真实表解析；V1.2 在其上增加：
+
+1. worker `authenticateById` 之后，解析 Token 的归属类型/归属用户/授权 id/授权版本。
+2. 用户 Token：重新读取归属用户（必须启用）和当前授权（必须有效、当前指针指向同一授权、Token 保存的授权版本等于当前版本）。
+3. 计算有效操作：`DS 上限 ∩ 授权操作 ∩ Token 操作 ∩ 插件支持操作`。
+4. 计算有效表：`授权表 ∩ Token 表`，再交给 `PhysicalTableResolver` 按真实元数据解析请求 TableIdentity。
+5. 数据源必须存在且启用；数据源停用/删除沿用现有错误和队列取消流程。
+6. 排队任务在 worker 开始前执行以上检查；已经开始的请求不新增中止后回滚承诺。
+
+### 8.4 旧 `/api/insert`
+
+`ApiKeyService.authenticateById` 后，继续重读允许表和数据源；新增数据源操作上限的 INSERT 检查。无归属用户/授权校验。错误仍走旧数值合同。
+
+### 8.5 管理员元数据接口
+
+现有 `/api/admin/datasources/{id}/tables`、`/columns` 仍仅 ADMIN 可用，继续返回全部可见元数据；不把它暴露给 USER。新增 `/api/me` 元数据接口只返回当前授权表/列。
+
+## 9. 并发、锁顺序和事务
+
+### 9.1 锁顺序
+
+涉及用户、授权、Token 的写操作统一按以下顺序：
+
+```text
+用户行 → 授权当前指针/授权行 → Token 行（按 id 升序）
+```
+
+- 用户停用/启用：用户行 → 该用户 Token（按 id 升序）。
+- 授权编辑/撤销：授权行 → 该授权 Token（按 id 升序）；授权编辑还要递增版本。
+- 用户 Token 创建：用户行 → 授权行 → 插入 Token。
+- 用户 Token 更新/轮换：用户行 → 授权行 → 旧 Token（按 id）。
+- Token 单独撤销/软删除：Token 行；不持有用户/授权；若需要重验授权，不得反向先拿 Token 再拿授权。
+- 管理端用户 Token 操作同样遵循用户→授权→Token。
+- 管理端管理员 Token 操作只涉及 Token，不涉及用户/授权。
+
+目的：避免“授权编辑持授权等 Token、Token 编辑持 Token 等授权”的死锁；同批 Token 始终按 id 排序。
+
+### 9.2 竞态结果
+
+| 并发 | 处理 |
+|---|---|
+| 两个 ADMIN 同时创建同一用户/数据源授权 | `data_source_grant_current` 主键/唯一约束只允许一个成功；另一个 409，不会出现双当前授权 |
+| 两个 ADMIN 同时编辑同一授权 | 版本检查 + 授权行锁；一个成功，另一个 409 `VERSION_CONFLICT` |
+| 授权编辑/撤销与用户 Token 创建/轮换并发 | 授权行锁串行化；先提交的编辑会撤销已存在的 Token，后提交的创建看到新版本/撤销；已创建但随后被编辑撤销的 Token 不以新权限生效 |
+| 授权编辑后改回原范围 | 版本递增且旧 Token 已撤销，旧 Token 不恢复 |
+| 授权撤销与重新授权 | 历史行保留、当前指针替换；旧 Token 的旧 grant id 不指向新授权 |
+| 用户停用与 Token 创建/轮换 | 用户行锁；停用提交后新 Token 不能创建/轮换成功；已创建 Token 被同一停用事务撤销 |
+| Token 创建/轮换与数据源上限收缩 | 运行时不放行已移除操作；创建/更新会拒绝超出当前上限的操作；并发窗口的已创建 Token 仍受运行时交集限制 |
+| 用户 Token 编辑与授权编辑并发 | 授权编辑撤销旧 Token；Token 编辑不能绕过授权版本，最终 Token 不得在授权撤销后继续执行 |
+| 管理员自改角色与管理员 Token | 不自动改归属类型；管理员 Token 仍是 ADMIN；创建人只是审计信息 |
+
+### 9.3 事务边界
+
+- 授权创建/编辑/撤销 + 关联 Token 失效 + 成功审计：同一个事务。失败回滚授权和业务数据，由审计拦截器写独立 FAILED 记录。
+- Token 创建/更新/轮换/撤销/软删除 + 成功审计：同一个事务；现有 `ApiTokenService` 的事务模式沿用。
+- 用户停用/启用 + 用户 Token 撤销 + 用户状态审计：同一个事务。
+- 失败审计使用独立事务，不能被业务回滚吞掉。
+- 数据面执行仍按现有每请求事务/非事务策略执行；不因权限检查添加全局锁或重试。
+
+### 9.4 不做
+
+- 不引入 JVM 表锁、全局串行锁、跨实例分布式锁或请求状态机。
+- 不为了让权限变化取消已执行 SQL；不承诺强行回滚已经提交的事务。
+- 不增加自动写重试；权限拒绝返回明确错误，客户端不得把 403/401 当成功。
+
+## 10. 审计与可观测性
+
+- 新增管理审计动作：`DATA_SOURCE_GRANT_CREATE`、`DATA_SOURCE_GRANT_UPDATE`、`DATA_SOURCE_GRANT_REVOKE`；对象类型 `data_source_grant`；摘要包含目标 userId、数据源、版本、影响 Token 数量，不包含密码、JDBC URL 或 Token 明文。
+- ADMIN 对用户 Token 的编辑/轮换/撤销/删除沿用 `TOKEN_*` 动作，摘要增加归属用户/授权信息；创建人记为 ADMIN。
+- USER 自助 Token 操作写入同一审计表时，操作者记为 USER（需扩展 `/api/me/**` 的审计上下文；该点为评审确认项）。失败/未通过认证的请求按现有语义记录；登录/认证失败不伪造业务成功。
+- 用户停用/启用沿用 `USER_UPDATE`，摘要补充失效的用户 Token 数量；角色/停用与 Token 失效同事务。
+- 数据源上限变化沿用 `DATASOURCE_UPDATE`，摘要补充允许操作集合；不把数据源上限修改冒充授权撤销。
+- 既有 `data_call_log` 不加 owner/catalog/schema；调用日志继续通过 token id 关联，Token 行和归档保留。
+- 日志、审计和响应均不得返回密码、完整 JDBC URL、Token hash、Token 明文或连接用户名。
+
+## 11. 页面结构
+
+```text
+ADMIN：
+  用户与授权
+    ├─ 用户管理          （保留现有创建、角色、停用、重置密码）
+    └─ 数据源授权        （选择用户 → 当前/历史授权 → 新增/编辑/撤销）
+  数据源管理             （新增允许操作上限）
+  访问 Token             （新增归属用户/类型展示和筛选）
+  其余现有管理页
+
+USER：
+  我的数据源             （只有当前有效授权；名称、允许表、允许操作；不含 JDBC/密码/用户名）
+  我的 Token             （只有自己的 Token；创建/编辑/轮换/撤销/软删除）
+  修改密码 / 退出
+```
+
+数据源授权页：
+
+- 选择用户后显示当前授权，支持切换历史；新增/编辑/撤销。
+- 表和操作只能从数据源当前元数据和允许操作中选择；表必须经过真实元数据解析。
+- 编辑保存前明确提示会使该授权下所有用户 Token 失效。
+- 撤销是永久撤销，不提供恢复按钮；重新授权走新增。
+
+Token 页面（ADMIN 与 USER 共用行为、不同数据范围）：
+
+- 保留 V1.1 的状态筛选（默认有效、已撤销、全部）、名称/数据源筛选、单个/批量软删除、100 个/批、行锁按 ID 排序、全批回滚。
+- ADMIN 增加归属用户/归属类型筛选；USER 只显示自己。
+- 创建/编辑对话框在 USER 侧只能选当前授权数据源、授权表、授权操作，输入插件固定 `json`；在 ADMIN 侧管理员 Token 不选用户授权。
+- 展示 Token 自身配置与当前有效范围；数据源上限收缩后，不能把“生命周期有效”误显示为“拥有被移除的操作”。用户 Token 的归属、数据源、关联授权在 UI 中只读。
+- 一次性明文只在创建/轮换成功的响应显示一次，关闭即清除，不写入 localStorage/URL。
+
+## 12. 兼容与升级策略
+
+- 旧 `/api/admin/tokens`、`/api/admin/api-keys`、`/api/insert` 路径和旧响应字段保持兼容；新增字段只追加。
+- 现有 ADMIN Token 全部保留为 ADMIN；不自动分配、不自动失效（除非数据源停用/上限移除，或管理员显式撤销）。
+- 旧数据源默认允许全部 CRUD；旧 API Key 继续按 INSERT 语义工作，直到数据源上限移除 INSERT。
+- 旧 `api_token` 的 `allowed_tables_json` 可能包含历史字符串或空数组；新逻辑读取/显示不能把历史数据当作新授权；管理员 Token 继续按现有解析规则。
+- 新增字段默认值/回填必须让 V1.1 数据启动后行为不突变。
+- V1.1 的 Token 单个/批量软删除、归档历史、调用日志和审计关联不删除、不改写。
+- 用户角色变更不自动改变 Token 类型；用户停用只撤销其归属用户 Token，不撤销无归属的管理员 Token（评审确认）。
+
+## 13. 发布/评审前待确认
+
+以下为设计中已经给出默认选择、但建议 review 明确确认的产品规则：
+
+1. `/api/me/**` 是否严格仅 USER 可访问（当前设计：仅 USER；ADMIN 走 `/api/admin/**`）。ADMIN 是否有自己的“我的数据源/我的 Token”入口。
+2. 是否允许给 ADMIN 账户创建新的用户数据源授权（当前设计：授权针对 USER；USER 被提升为 ADMIN 后已有授权/Token 保留但不新增自助 Token）。
+3. ADMIN 是否允许创建归属他人的 Token（当前设计：不允许；ADMIN 只能创建 ADMIN Token，可编辑/轮换/撤销/软删除用户 Token 但归属不可改）。
+4. USER 自助 Token 操作是否写入 `admin_audit_log`（当前设计：写入，actor 为 USER；如希望独立审计表需调整）。
+5. 用户 Token 的输入插件是否固定 `json`（当前设计：固定；后续插件扩展重新评审）。
+6. 数据源停用后重新启用是否自动恢复已有用户 Token（当前设计：不撤销，重新启用后按当前授权重新可用）。
+7. 管理员被停用/降级后其创建的 ADMIN Token 是否自动撤销（当前设计：不自动；只有显式撤销；创建人只做审计）。
+8. 是否需要在 USER 页面展示“已撤销的授权历史”（当前设计：USER 只见当前有效授权；历史在 ADMIN 授权页）。
+
+## 14. 交付边界确认
+
+- 本文件、API 契约和验收计划是 Step 1 全部产出；没有创建 Java 类、Vue 组件、SQL 文件或修改运行中服务。
+- 当前工作区在编写前为干净 `7538e7f`；本步骤只新增/更新 Markdown 文档。
+- 下一步只有在 review 通过后才开始 Step 2：数据源上限与用户授权后端。
