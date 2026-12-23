@@ -1,8 +1,8 @@
 # V1.2 用户数据源授权接口契约
 
-状态：**Step 1 已通过 review；Step 2 已实现并等待 review（本文件仍是全部 V1.2 的契约基线）**。Step 2 已实现第 2 节数据源能力字段、第 3 节 ADMIN 用户数据源授权接口、数据源删除引用保护及 V7；第 4 节 USER 自助、第 5.1 节 table-info 执行、Token 归属/授权失效和完整前端仍未实现，不能因本文件描述它们而视为已实现。
+状态：**Step 1/2/3 已完成并经过 review；Step 4 已实现并等待 review（本文件仍是全部 V1.2 的契约基线）**。Step 2 实现数据源能力/ADMIN 授权/V7；Step 3 实现 V8、USER 自助、Token 归属与关联失效；Step 4 实现统一运行时授权、排队后重查、`/api/v1/table-info`、受控 DDL/样本/预算/日志、旧 `/api/insert` 的 INSERT 上限和真实 MySQL 验证。完整前端仍属 Step 5，未部署、未推送。
 
-基线：`7538e7f`（v1.1.0）。路径、字段和错误码以本文件为准；设计文档第 13 节列出已确认的 8 项与本次 review 修复冻结项。
+基线：Step 4 代码基线 `aba4e8f`（迁移 V1～V8）；路径、字段和错误码以本文件为准；设计文档第 13 节列出已确认项与冻结项。
 
 ## 1. 通用约定
 
@@ -456,7 +456,7 @@ POST /api/me/tokens/delete
 
 ### 5.1 `POST /api/v1/table-info`
 
-用途：使用机器 Token 查看单个表的真实结构、主键、参考 DDL，并可选择最多 10 行样本。它是独立的数据面元数据接口，不是 `/api/v1/data` 的 CRUD 操作。
+用途：使用机器 Token 查看单个表的真实结构、主键、参考 DDL，并可选择最多 10 行样本。它是独立的数据面元数据接口，不是 `/api/v1/data` 的 CRUD 操作。**Step 4 已实现本接口。**
 
 请求：
 
@@ -477,6 +477,7 @@ Content-Type: application/json
 ```
 
 - 只有 `table`、可选 `catalog`/`schema`、可选 `requestId`、可选 `includeSample`（默认 false）；不接受 `operation`、`columns`、`where`、`rows`、`limit` 或未知字段。`requestId` 最长 128。
+- Step 4 明确：`includeSample` 若出现必须是 JSON boolean，显式 `null`、字符串或其他类型均返回 400；省略时为 false。`requestId`/`catalog`/`schema` 可省略或为 null。重复 key、尾随内容、非法 UTF-8 和错误标量类型一律 400。
 - 表身份按 `TableIdentity` 精确解析，省略 catalog/schema 由连接默认值解析；不能按字符串、前缀、通配符或大小写绕过。
 - 请求使用 `application/json`；不经过输入插件的 CRUD 解析。Token 仍必须有有效插件绑定，但 table-info 不要求任何 CRUD 操作，也不由输入插件支持 SELECT 推导。
 
@@ -540,6 +541,7 @@ Content-Type: application/json
   - `JDBC_METADATA`：由 JDBC 元数据生成参考 DDL；`ddlExact=false`；
   - `NONE`：无法生成；`ddl=null`，`ddlExact=false`。
   - 只有目标方言/驱动明确不支持或没有可用 DDL 结果时才允许降级到 `JDBC_METADATA`/`NONE`。**超时、查询取消、连接中断/断开、权限或目标库执行错误必须按现有超时/取消/连接/目标错误语义传播，不能回退成参考 DDL 或 `NONE` 而掩盖失败。**
+  - Step 4 实现：`DATABASE` 仅对 MySQL 兼容方言（`mysql`、`starrocks`）使用 `SHOW CREATE TABLE <已解析的限定表>`；其他方言（含 H2）或 `SQLFeatureNotSupportedException` 使用有界 JDBC 元数据生成；视图在无原生 DDL 时返回 `NONE`。原生查询的超时/取消/连接/权限/目标 SQL 错误按数据面目标错误传播；`SQLFeatureNotSupportedException` 才回退。DDL 读取和生成均受响应字节预算限制。
 - `includeSample=true` 时：本次凭据的最终有效集合必须包含 `SELECT`（`effectiveAllowedOperations`），否则**整个请求拒绝** 403 `FORBIDDEN`，不能只返回结构。样本最多 10 行；`sample.truncated=true` 表示表中还有样本之外的行（建议查询 11 行探测，但响应最多 10 行）；样本由服务端使用该表的列集合读取，不允许客户端指定列/where/limit/SQL；沿用现有 SELECT 值转换、有界文本读取、响应大小预算和 statement timeout。`includeSample=false` 时 `sample=null`，不读取目标数据，只读取结构/参考 DDL。
 - `effectivePermissions` 必须返回本次凭据的最终有效权限：`allowedOperations` 是数据源/授权/Token/插件交集后的 CRUD 集合；`allowTableInfo` 是最终三段交集；`allowedTables` 是最终有效表集合。只有 table-info 的 Token 返回 `allowedOperations=[]`、`allowTableInfo=true`。
 - 表集合必须在授权表和 Token 表都经 `PhysicalTableResolver` 规范化到真实 `PhysicalTableKey(catalog,schema,table)` 后再求交，不能直接比较原始 JSON 或客户端字符串。
@@ -558,12 +560,12 @@ Content-Type: application/json
 
 - `POST /api/v1/table-info` 与 `/api/v1/data` 共用现有接收准入、请求体预算、`DataExecutionPool` 的全局/单源许可与排队、`DeferredResult`、执行预算、statement timeout、数据源停用队列取消和执行中取消语义；不新增第二个池/队列。
 - worker 开始前重查 Token、归属用户、当前授权/版本、数据源和 `allowTableInfo`；目标 JDBC 元数据/DDL/样本在元数据库行锁之外读取。
-- `data_call_log` 以 `operation=TABLE_INFO` 记录表、状态、样本返回行数、队列/执行耗时和脱敏错误；**不记录 DDL、列清单、样本值、Token、连接信息**。成功/失败都不写管理审计，数据面日志由现有调用日志查询页面查看。
+- `data_call_log` 以 `operation=TABLE_INFO` 记录表、状态、样本返回行数、队列/执行耗时和脱敏错误；**不记录 DDL、列清单、样本值、Token、连接信息**。成功/失败都不写管理审计，数据面日志由现有调用日志查询页面查看。日志筛选的 `operation` 枚举已在 OpenAPI/管理页面日志筛选中加入 `TABLE_INFO`；CRUD 的 `DataOperation` 枚举仍只有四类。
 - table-info 不更新 Token `last_used_at`（现有系统也未实现），不写目标库；DDL 不执行，样本只读且受 SELECT 权限约束。
 
 ### 5.2 `/api/v1/data`
 
-保留 `Authorization: Bearer <machine token>` 和现有请求体，不新增用户身份参数。运行时逐步强制：
+**Step 4 已实现运行时授权与排队后重查。** 保留 `Authorization: Bearer <machine token>` 和现有请求体，不新增用户身份参数。运行时逐步强制：
 
 1. 机器 Token 必须有效、启用、未撤销、未过期。
 2. 用户 Token 的归属用户必须存在且启用；关联授权必须是当前授权，当前指针指向同一授权，Token 的 `grantVersion` 等于当前版本。
@@ -584,7 +586,7 @@ Content-Type: application/json
 
 ### 5.3 旧 `/api/insert`
 
-保留 `X-API-Key`、`{code,message}` 数值合同、`code=0` 成功和 400 约束错误映射。新增数据源 `allowedOperations` 的 INSERT 检查：
+**Step 4 已实现数据源 INSERT 上限的配置和 worker 校验。** 保留 `X-API-Key`、`{code,message}` 数值合同、`code=0` 成功和 400 约束错误映射。新增数据源 `allowedOperations` 的 INSERT 检查：
 
 - 旧 API Key 的 `ApiKeyService.create/update` 在数据源不允许 INSERT 时不得新建/继续启用该 Key；管理端是配置校验，返回 400 `VALIDATION_ERROR`（字符串错误结构）。
 - 旧 `/api/insert` 在 worker 执行前重查数据源启用和 INSERT 上限；数据源移除 INSERT 后返回旧数值合同中的 403 非 0 错误，不写入目标库。
@@ -642,11 +644,11 @@ table-info 调用不写管理审计，按第 5.1 节写 `data_call_log`（`opera
 - 不新增除 `POST /api/v1/table-info` 之外的数据面 HTTP 入口；`/api/v1/data` 不改造为混合元数据接口，权限检查在现有入口内增加。
 - table-info 不提供任意列/where/limit/SQL、不执行 DDL、不返回超过 10 行样本、不新增独立池；DDL 仅参考。
 
-## 11. 复验入口（设计阶段不执行）
+## 11. 复验入口
 
-- OpenAPI 在接口实现前补齐，operationId 唯一；本文件是契约来源之一。
+- OpenAPI 与 operationId 在 Step 4 已同步到 `1.2.0-step4`，56 paths / 73 唯一 operationId；本文件是契约来源之一。
 - 第 2/3/4 步分别以 H2 合同测试 + 真实 MySQL 专项 IT 验证本文件中的字段、错误、版本、事务和并发；第 6 步做完整验收。
-- 本步骤不创建 SQL/Java/Vue 文件；接口和实现若在后续 review 调整，必须同步更新本文件和设计/验收计划。
+- Step 4 的 H2/MySQL 证据和未实现项见 [V1_2_STEP4_ACCEPTANCE.md](V1_2_STEP4_ACCEPTANCE.md)；接口和实现若在后续 review 调整，必须同步更新本文件和设计/验收计划。
 
 ## 12. 已确认的接口选择（review 答复）
 

@@ -217,7 +217,7 @@ import { api, errorMessage } from '../api'
 
 const activeTab = ref('data')
 const datasources = ref([])
-const operations = ['INSERT', 'SELECT', 'UPDATE', 'DELETE']
+const operations = ['INSERT', 'SELECT', 'UPDATE', 'DELETE', 'TABLE_INFO']
 
 const dataItems = ref([])
 const legacyItems = ref([])

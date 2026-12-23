@@ -1,6 +1,6 @@
 # V1.2 用户数据源授权设计
 
-状态：**Step 1/2 已通过 review；Step 3 已实现并等待 review（本文件仍是全部 V1.2 的设计基线）**。Step 2 已实现数据源能力上限/`allowTableInfo`、ADMIN 用户授权后端、V7、真实表身份校验、锁/版本/审计；Step 3 已实现 V8、用户 Token 归属、`/api/me/**` 投影与自助 Token、授权/用户变更时的关联失效、管理端用户 Token 管理、H2/MySQL/并发专项；table-info 执行、运行时授权交集、排队重查和完整前端仍属 Step 4/5。
+状态：**Step 1/2/3 已完成并经过 review；Step 4 已实现并等待 review（本文件仍是全部 V1.2 的设计基线）**。Step 2 实现数据源能力上限/`allowTableInfo`、ADMIN 用户授权后端、V7；Step 3 实现 V8、用户 Token 归属、`/api/me/**` 投影与自助 Token、关联失效和管理端兼容；Step 4 实现统一运行时授权、排队后重查、`/api/v1/table-info`、受控 DDL/样本/预算/日志、旧接口 INSERT 上限和真实 MySQL 专项；完整前端仍属 Step 5，未部署、未推送。
 
 基线与版本：
 
@@ -52,7 +52,7 @@
 | Token 软删除 | V6 的 `api_token_archive` 只是隐藏标记；`api_token` 行、hash、配置、调用日志保留；归档前必须已撤销；归档 Token 仍计数据源引用；`findByTokenHash` 不排除归档行，但因为已撤销而不会通过认证 | [V6__token_archive.sql](../backend/src/main/resources/db/migration/V6__token_archive.sql)、[ApiTokenRepository.java](../backend/src/main/java/com/harrystation/ingest/token/ApiTokenRepository.java) |
 | 数据面 | `/api/v1/data` 入口按 hash 认证并排队；worker 通过 `authenticateById` 重读 Token，检查 DS/插件是否变化、操作、DS 启用，再用真实元数据解析表；排队后权限变化会被重查；执行开始后没有再次检查 | [DataController.java](../backend/src/main/java/com/harrystation/ingest/data/DataController.java)、[DataProcessingService.java](../backend/src/main/java/com/harrystation/ingest/data/DataProcessingService.java)、[ApiTokenScopeService.java](../backend/src/main/java/com/harrystation/ingest/token/ApiTokenScopeService.java)、[PhysicalTableResolver.java](../backend/src/main/java/com/harrystation/ingest/data/PhysicalTableResolver.java) |
 | 表解析 | 允许表与请求表都经 JDBC 元数据解析到真实 `catalog/schema/table`；省略 catalog/schema 不是通配符；授权使用解析后的真实标识 | [PhysicalTableResolver.java](../backend/src/main/java/com/harrystation/ingest/data/PhysicalTableResolver.java) |
-| 表结构与参考 DDL | 当前仅管理端表/列元数据接口；没有 `/api/v1/table-info`、`includeSample`、`allowTableInfo`、参考 DDL、`ddlSource`/`ddlExact`；`MetadataService` 只返回结构化列信息 | [MetadataService.java](../backend/src/main/java/com/harrystation/ingest/metadata/MetadataService.java)、[DataSourceController.java](../backend/src/main/java/com/harrystation/ingest/datasource/DataSourceController.java) |
+| 表结构与参考 DDL | Step 4 已实现机器 Token 的 `/api/v1/table-info`、`includeSample`、三层 `allowTableInfo`、参考 DDL、`ddlSource`/`ddlExact`、结构化列/主键和最终有效权限；原管理端表/列接口保留 | [MetadataService.java](../backend/src/main/java/com/harrystation/ingest/metadata/MetadataService.java)、[DataSourceController.java](../backend/src/main/java/com/harrystation/ingest/datasource/DataSourceController.java) |
 | 旧接口 | `/api/insert` 只用旧 `api_key`（`X-API-Key`），仅 INSERT；没有操作上限、归属、过期、撤销；V2 同时保留 `api_key` 并把旧行复制成 `api_token`，两套凭据都可独立使用 | [ApiKeyService.java](../backend/src/main/java/com/harrystation/ingest/apikey/ApiKeyService.java)、[IngestService.java](../backend/src/main/java/com/harrystation/ingest/ingest/IngestService.java)、[V2__v11_foundation.sql](../backend/src/main/resources/db/migration/V2__v11_foundation.sql) |
 | 审计 | `admin_audit_log` 记录 ADMIN 的 `/api/admin/**` 写操作；成功审计在业务事务内，失败/未建模操作由 `AdminAuditInterceptor` 兜底；USER 自助操作没有审计上下文 | [AdminAuditInterceptor.java](../backend/src/main/java/com/harrystation/ingest/audit/AdminAuditInterceptor.java)、[AdminAuditService.java](../backend/src/main/java/com/harrystation/ingest/audit/AdminAuditService.java) |
 | 前端 | 路由守卫把任何 `role !== ADMIN` 送到 `/no-access`；菜单无条件显示全部管理项；Token/数据源/用户页面没有归属、授权或操作上限字段 | [router.js](../frontend/src/router.js)、[AdminLayout.vue](../frontend/src/layout/AdminLayout.vue)、[TokensView.vue](../frontend/src/views/TokensView.vue)、[DataSourcesView.vue](../frontend/src/views/DataSourcesView.vue) |
@@ -149,6 +149,8 @@
 
 ### 4.6 表结构查看能力（table-info）
 
+**Step 4 已实现本能力。**
+
 - 新增独立接口 `POST /api/v1/table-info`，使用机器 Token（`Authorization: Bearer igt_...`），不使用 ADMIN/USER 会话、不接受旧 API Key。
 - 三层独立开关：`data_source.allow_table_info`、`data_source_grant.allow_table_info`、`api_token.allow_table_info`。最终有效能力聚合为：
 
@@ -182,7 +184,7 @@ effectiveTableInfo
 - 只能修改表集合、CRUD 操作集合和 `allowTableInfo`；用户、数据源不变；修改后仍必须至少有一项能力。
 - 编辑能力字段是补丁语义：省略/JSON null 的 `allowedOperations` 保留现有 CRUD 集合，显式 `[]` 清空；省略/JSON null 的 `allowTableInfo` 保留现有值，显式 false 关闭。最终配置在事务内与锁定的当前授权合并后，再检查至少一项能力和数据源上限；不能用事务外读取的过期原值覆盖新版本。
 - 响应中的 `effectiveAllowedOperations`/`effectiveAllowTableInfo` 只有在授权未撤销、是当前指针、目标用户启用、数据源启用时才按“保存值 ∩ 数据源当前上限”计算；否则返回 `[]`/false。保存的 `allowedOperations`/`allowTableInfo` 始终原样返回。
-- 编辑成功时，**该授权关联的所有用户 Token 在同一事务内失效**。首版规则是直接撤销这些 Token（`revoked_at`），不保留“改回原范围/重新开启 tableInfo 后恢复旧 Token”的语义；用户需要重新创建 Token。**Step 3 已通过 V8 的 `grant_id`/`grant_version` 实现该关联失效；Step 2 的验收仍只覆盖当时的授权版本/审计，不把该行为算作 Step 2 验收。数据面运行时交集与排队重查仍在 Step 4。**
+- 编辑成功时，**该授权关联的所有用户 Token 在同一事务内失效**。首版规则是直接撤销这些 Token（`revoked_at`），不保留“改回原范围/重新开启 tableInfo 后恢复旧 Token”的语义；用户需要重新创建 Token。**Step 3 已通过 V8 的 `grant_id`/`grant_version` 实现该关联失效；Step 4 已把当前 owner/grant/version 交集接入数据面，并在 worker 开始前重查；Step 2 的验收仍只覆盖当时的授权版本/审计，不把该行为算作 Step 2 验收。**
 - 编辑失败（例如表验证失败、操作超出数据源上限）必须整体回滚，不留下成功审计或部分改动。
 - 页面必须在保存前提示“将使该授权下所有现有 Token 失效”。
 
@@ -421,6 +423,7 @@ erDiagram
 
 ### 8.6 `POST /api/v1/table-info`
 
+**Step 4 已实现；以下为冻结契约。**
 这是独立的数据面元数据入口，不是 `/api/v1/data` 的 CRUD operation：
 
 - 认证：机器 Token（`Authorization: Bearer igt_...`）；不接受 ADMIN/USER 会话，也不接受旧 `X-API-Key`。
@@ -605,4 +608,4 @@ Token 页面（ADMIN 与 USER 共用行为、不同数据范围）：
 
 - 本文件、API 契约和验收计划是 Step 1 全部产出；review 修复追加在 `6ae8609` 之后，没有创建 Java 类、Vue 组件、SQL 文件或修改运行中服务。
 - 当前工作区在修复前为干净 `6ae8609`；本步骤只新增/更新 Markdown 文档。
-- Step 2 数据源上限与 ADMIN 用户授权后端（包括 `allowTableInfo` 字段、V7、测试和验收记录）已通过 review；Step 3 已完成 V8、用户 Token 归属、USER 自助接口、关联失效、管理端兼容与 H2/MySQL/并发专项，等待 review。Step 3 未改 V1～V7、未实现 Step 4 运行时授权交集/table-info 执行、未做完整前端、未部署，也不能独立部署。
+- Step 2 数据源上限与 ADMIN 用户授权后端已通过 review；Step 3 已完成 V8、用户 Token 归属、USER 自助接口、关联失效、管理端兼容与 H2/MySQL/并发专项；Step 4 已完成统一运行时授权、排队后重查、`/api/v1/table-info`、受控 DDL/样本/预算/日志、旧接口 INSERT 上限与真实 MySQL 专项，等待 review。Step 4 未改 V1～V8、未做完整前端、未部署、未推送，不能替代 Step 5 验收。

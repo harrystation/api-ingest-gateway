@@ -127,6 +127,26 @@ Step 3 已新增：
   - V8 历史 `api_token` 全部 ADMIN、owner/grant 为空、`allow_table_info=false`；不创建用户 Token。
 - Step 3 未实现的 Step 4 内容保持：`/api/v1/table-info` 执行、`/api/v1/data` 的运行时授权交集、排队后重查、完整前端；因此 Step 3 不能独立部署。
 
+### 3.4 Step 4 实现测试与契约澄清
+
+Step 4 已新增/执行：
+
+- H2 权限与入口：[Step4RuntimeAuthorizationTests.java](../backend/src/test/java/com/harrystation/ingest/Step4RuntimeAuthorizationTests.java)（ADMIN/USER 数据源上限与授权交集、owner/grant/version、真实物理表交集、角色提升不扩权、未知归属/坏配置 fail-closed、源停用）；[Step4LegacyCapabilityTests.java](../backend/src/test/java/com/harrystation/ingest/Step4LegacyCapabilityTests.java)（API Key 配置 INSERT 上限、旧 `/api/insert` 数值错误、不写目标库、旧 Key 不能调用 table-info）。
+- H2 table-info：[TableInfoApiTests.java](../backend/src/test/java/com/harrystation/ingest/TableInfoApiTests.java)（结构/主键/参考 DDL/有效权限、无样本不执行 SELECT、空/10/11 行、仅 table-info Token、SELECT-only Token、缺失/越权统一 403、大小写规范化、USER 运行时失效、严格 JSON/UTF-8/Content-Type/认证、BLOB 样本类型、整体响应预算、数据源停用、TABLE_INFO 日志/无管理审计/不更新 last_used_at）；[ReferenceDdlProviderTests.java](../backend/src/test/java/com/harrystation/ingest/data/ReferenceDdlProviderTests.java)（原生超时不回退、显式不支持才回退）。
+- H2 排队交错：[Step4QueueRecheckTests.java](../backend/src/test/java/com/harrystation/ingest/Step4QueueRecheckTests.java)（排队后授权撤销/编辑、用户停用、数据源操作收缩、Token 配置修改、table-info 的授权/DS/Token tableInfo 收缩；拒绝后断言未获取目标连接、未执行样本 SQL/未写入）。
+- 真实 MySQL：[MySqlStep4IT.java](../backend/src/test/java/com/harrystation/ingest/MySqlStep4IT.java)（原生 `SHOW CREATE TABLE`、USER 运行时交集、DS 操作收缩、样本 10 行/截断、授权撤销、排队后撤销、旧接口 INSERT 上限、跨 schema 拒绝、停用用户拒绝）；入口 [verify-v12-step4-mysql.ps1](../scripts/verify-v12-step4-mysql.ps1)，同时回归 `MySqlUserTokenIT` 和 V8 迁移基线。
+- 结果：H2 **294 项**（57 个 H2 测试类，0 失败/错误）；Step 4 新增 H2 25 项（Runtime 5、TableInfo 8、Legacy 2、Queue 8、DDL unit 2）。真实 MySQL 8.3.0：`MySqlStep4IT` 4、`MySqlUserTokenIT` 3、`MySqlGrantIT` 3、`MySqlLastAdminIT` 2 项通过，V8 空库/V1→V8/V7→V8 迁移基线通过。
+
+Step 4 明确/补齐的契约：
+
+- 运行时鉴权与 `ApiTokenResponseMapper` 的展示有效字段分离；运行时每次重新读取 token/owner/grant/version/DS，无权限缓存。未知归属、缺失/损坏配置拒绝；展示端对损坏的 grant 配置 fail-closed 返回空有效范围而非信任其 display 数据。
+- `includeSample` 若出现必须为 JSON boolean，显式 null/字符串/其他类型 400；省略 false。
+- 原生 DDL 仅对 MySQL 兼容方言（mysql/starrocks）使用已解析表对象的 `SHOW CREATE TABLE`；驱动明确不支持（`SQLFeatureNotSupportedException`）或方言不支持才回退有界元数据 DDL；H2 等使用 `JDBC_METADATA`；视图无原生 DDL 时 `NONE`。超时/取消/连接/权限/目标错误不回退。
+- 整体 table-info 响应（列/主键/DDL/权限/样本/外壳）受统一响应预算；DDL 读取/构造有界。
+- `TABLE_INFO` 只进入 `data_call_log`，不写管理审计；日志筛选的 operation 枚举在 OpenAPI 与现有 LogsView 筛选源码中加入 TABLE_INFO；CRUD `DataOperation` 保持四类。
+- 旧 API Key 配置在数据源关闭 INSERT 时不能新建/继续启用；旧 `/api/insert` worker 重查 INSERT 上限并保持数值错误/Retry-After。
+- 未新增迁移；V1～V8 未修改。
+
 ## 4. 迁移与升级验证
 
 1. H2：新建 V1→V8、旧数据 V1→V8、V6→V7→V8、重复启动。检查字段默认值、约束、外键、当前授权指针复合外键、历史授权。

@@ -1,18 +1,20 @@
 openapi: 3.0.3
 info:
   title: API Data Gateway API
-  version: 1.2.0-step3
+  version: 1.2.0-step4
   license:
     name: Internal proprietary use only
     url: https://github.com/harrystation/ai-ingest-gateway
   description: |
     Step 8 release-acceptance contract for machine-token data execution, admin authentication, users, tokens, data sources and runtime management.
 
-    Implemented through V1.2 Step 3 (development; not a released V1.2):
+    Implemented through V1.2 Step 4 (development; not a released V1.2):
     - data source `allowedOperations` / `allowTableInfo` capability fields and V7 migration
     - ADMIN user data source grant history/current pointer, physical-table validation, version conflict and audit
     - V8 token owner/grant/version fields, USER self-service `/api/me/data-sources` and `/api/me/tokens`, table-info-only tokens, and grant/user-change token invalidation
-    - Step 3 does NOT yet implement `POST /api/v1/table-info` execution, runtime data-plane grant/table/tableInfo intersection or queue recheck, or the complete frontend. Step 3 is not independently deployable in place of a Step 4 build.
+    - unified runtime ADMIN/USER token authorization for `/api/v1/data` and `/api/insert`, data source current limits, recheck after queue admission
+    - `POST /api/v1/table-info`: structured columns/PKs, bounded reference DDL, optional ≤10-row sample, effective permissions and safe TABLE_INFO logs
+    - Step 4 does NOT include the full Step 5 frontend, deployment or Step 6 release acceptance.
 
     Implemented through Step 8:
     - `POST /api/v1/data` JSON input plugin with INSERT, SELECT, UPDATE and DELETE
@@ -50,6 +52,8 @@ tags:
     description: Legacy /api/insert configuration and its numeric error compatibility contract.
   - name: DataAPI
     description: Machine-token data execution through POST /api/v1/data.
+  - name: TableInfo
+    description: Machine-token table structure, reference DDL and optional bounded sample through POST /api/v1/table-info.
   - name: Logs
     description: New data_call_log and legacy ingest_log queries, safe details and retention.
   - name: Settings
@@ -1194,7 +1198,7 @@ paths:
           in: query
           schema:
             type: string
-            enum: [INSERT, SELECT, UPDATE, DELETE]
+            enum: [INSERT, SELECT, UPDATE, DELETE, TABLE_INFO]
         - name: status
           in: query
           schema:
@@ -1599,6 +1603,10 @@ paths:
         the HTTP response ends before the worker finishes. Graceful shutdown rejects new data
         requests with 503 `SERVICE_DRAINING`, cancels queued tasks and drains in-flight work.
         Application limits bound gateway-observed/retained bytes, not JDBC driver prefetch memory.
+        V1.2 Step 4 re-reads current token ownership/grant/user/data-source state at worker start,
+        enforces the ADMIN scope or the USER grant intersection, and resolves token/grant/request
+        tables to the same real physical identities. Unknown ownership or unreadable permission
+        configuration fails closed. The request/response contract and data-plane worker/queue are unchanged.
       x-implementation-status: implemented
       security:
         - machineBearer: []
@@ -1611,6 +1619,76 @@ paths:
       responses:
         '200':
           description: Operation succeeded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiDataResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+
+  /api/v1/table-info:
+    post:
+      operationId: postV1TableInfo
+      tags: [TableInfo]
+      summary: Machine-token table structure, reference DDL and optional bounded sample
+      description: |
+        Requires an opaque machine token in Authorization: Bearer. ADMIN/USER login JWTs and
+        legacy X-API-Key values are not accepted. The request is a dedicated strict JSON contract
+        (table, optional catalog/schema/requestId/includeSample); it never enters the CRUD operation
+        enum and does not accept operation/columns/where/rows/limit or unknown fields. Duplicate keys,
+        trailing tokens, invalid UTF-8 and wrong scalar types are rejected.
+
+        Runtime authorization re-checks ADMIN token scope or USER owner/current grant/version and
+        intersects data-source capabilities, grant (USER only), token capabilities and plugin support.
+        Table identity is resolved to the same real catalog/schema/table before authorization. Missing
+        and unauthorized tables share the same 403 safe message. Table-info requires the independent
+        source/grant/token allowTableInfo intersection. includeSample=true additionally requires the
+        current effective SELECT and is rejected before target data access otherwise. includeSample=false
+        executes no sample SELECT.
+
+        The response includes structured columns with primaryKey flags, primaryKeys, reference DDL,
+        ddlSource (DATABASE/JDBC_METADATA/NONE), ddlExact, optional sample (at most 10 rows, truncated
+        when a further row exists), and display-only effectivePermissions for this call. DDL is
+        reference-only and is never executed. `SHOW CREATE TABLE` is used only for MySQL-compatible
+        dialects; other drivers fall back to bounded JDBC metadata DDL. Native timeout/cancellation/
+        connection/target failures propagate and are never converted into successful fallback.
+        The whole response, including DDL, columns, permissions and sample, is bounded by
+        data.select.max-response-bytes. The endpoint uses the same intake budget, DataExecutionPool,
+        DeferredResult, execution deadline, statement timeout and connection cleanup as /api/v1/data.
+        TABLE_INFO is logged safely in data_call_log without DDL, columns, sample values or credentials.
+        It writes no admin audit and does not update last_used_at.
+      x-implementation-status: implemented
+      security:
+        - machineBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TableInfoRequest'
+      responses:
+        '200':
+          description: Table structure, optional sample and effective permissions
           content:
             application/json:
               schema:
@@ -2385,7 +2463,7 @@ components:
     machineBearer:
       type: http
       scheme: bearer
-      description: Opaque machine token (igt_...) for /api/v1/data. Token binding is rechecked in the data worker after queue admission.
+      description: Opaque machine token (igt_...) for /api/v1/data and /api/v1/table-info. Token/ownership/grant/data-source binding is rechecked in the worker after queue admission. Administrator/user login JWTs and legacy X-API-Key values are not accepted.
 
   parameters:
     CsrfToken:
@@ -3929,9 +4007,132 @@ components:
         transactional:
           type: boolean
 
+    TableInfoRequest:
+      type: object
+      description: Dedicated table-info JSON contract; unknown fields and CRUD-only fields are rejected.
+      required: [table]
+      properties:
+        requestId:
+          type: string
+          maxLength: 128
+          nullable: true
+        catalog:
+          type: string
+          nullable: true
+          description: Omitted/blank resolves through the target connection default; not a wildcard.
+        schema:
+          type: string
+          nullable: true
+          description: Omitted/blank resolves through the target connection default; not a wildcard.
+        table:
+          type: string
+        includeSample:
+          type: boolean
+          default: false
+          description: Requires current effective SELECT when true; explicit null is invalid.
+
+    TableInfoResult:
+      type: object
+      required:
+        - operation
+        - table
+        - columns
+        - primaryKeys
+        - ddl
+        - ddlSource
+        - ddlExact
+        - includeSample
+        - sample
+        - effectivePermissions
+      properties:
+        operation:
+          type: string
+          enum: [TABLE_INFO]
+        table:
+          $ref: '#/components/schemas/TableMetadata'
+        columns:
+          type: array
+          items:
+            $ref: '#/components/schemas/TableInfoColumn'
+        primaryKeys:
+          type: array
+          items: {type: string}
+        ddl:
+          type: string
+          nullable: true
+          description: Reference DDL only; never executed by the gateway.
+        ddlSource:
+          type: string
+          enum: [DATABASE, JDBC_METADATA, NONE]
+        ddlExact:
+          type: boolean
+        includeSample:
+          type: boolean
+        sample:
+          $ref: '#/components/schemas/TableInfoSample'
+        effectivePermissions:
+          $ref: '#/components/schemas/TableInfoEffectivePermissions'
+
+    TableInfoColumn:
+      type: object
+      required:
+        - columnName
+        - typeName
+        - sqlType
+        - columnSize
+        - decimalDigits
+        - nullable
+        - defaultValue
+        - autoIncrement
+        - generated
+        - ordinalPosition
+        - primaryKey
+      properties:
+        columnName: {type: string}
+        typeName: {type: string}
+        sqlType: {type: integer}
+        columnSize: {type: integer}
+        decimalDigits: {type: integer, nullable: true}
+        nullable: {type: boolean}
+        defaultValue: {type: string, nullable: true}
+        autoIncrement: {type: boolean}
+        generated: {type: boolean}
+        ordinalPosition: {type: integer}
+        primaryKey: {type: boolean}
+
+    TableInfoSample:
+      type: object
+      nullable: true
+      required: [rows, returnedRows, truncated]
+      properties:
+        rows:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+        returnedRows:
+          type: integer
+        truncated:
+          type: boolean
+
+    TableInfoEffectivePermissions:
+      type: object
+      required: [allowedOperations, allowTableInfo, allowedTables]
+      properties:
+        allowedOperations:
+          type: array
+          items:
+            $ref: '#/components/schemas/DataOperation'
+        allowTableInfo:
+          type: boolean
+        allowedTables:
+          type: array
+          items:
+            $ref: '#/components/schemas/TableIdentity'
+
     ApiDataResponse:
       type: object
-      description: Unified machine-token data response for the four implemented operations.
+      description: Unified machine-token response for CRUD operations and TABLE_INFO.
       properties:
         code:
           type: string
@@ -3946,3 +4147,4 @@ components:
             - $ref: '#/components/schemas/InsertResult'
             - $ref: '#/components/schemas/SelectResult'
             - $ref: '#/components/schemas/MutationResult'
+            - $ref: '#/components/schemas/TableInfoResult'

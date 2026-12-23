@@ -1,6 +1,6 @@
 # V1.2 Step 4: runtime authorization and table-info
 
-Status: execution plan only; implementation has not started.
+Status: **implemented and awaiting review** (baseline `aba4e8f`; V1～V8 unchanged; no new migration, no deployment, no push, no running-server changes). Evidence and commits are in `V1_2_STEP4_ACCEPTANCE.md`.
 
 1. Build a reusable runtime authorizer, not the display response mapper. ADMIN tokens require their own scope and current data-source limits. USER tokens additionally require enabled owner, current/unrevoked grant, matching owner/source/grant/version, and intersections of table identities/capabilities. Unknown ownership or invalid metadata must fail closed. Promotion to ADMIN must not expand a USER-owned token.
 2. Wire /api/v1/data and legacy /api/insert to the checks. Legacy keys remain INSERT-only and preserve numeric errors and Retry-After; they must obey source INSERT capability. Keep the shared executor/transactions/pool lifecycle. Recheck at worker execution; no target connection while queued and no target SQL after denied authorization.
