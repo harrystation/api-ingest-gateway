@@ -37,6 +37,7 @@ import { onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { api, errorMessage } from '../api'
+import { homeForRole } from '../access'
 
 const router = useRouter()
 const form = reactive({ username: '', password: '' })
@@ -53,10 +54,8 @@ async function submit() {
     const data = await api.login(form.username, form.password)
     if (data.user?.mustChangePassword) {
       await router.push('/change-password')
-    } else if (data.user?.role !== 'ADMIN') {
-      await router.push('/no-access')
     } else {
-      await router.push('/datasources')
+      await router.push(homeForRole(data.user?.role))
     }
   } catch (error) {
     ElMessage.error(errorMessage(error))

@@ -46,7 +46,22 @@
             <el-tag :type="row.enabled ? 'success' : 'info'">{{ row.enabled ? '启用' : '停用' }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="210" fixed="right">
+        <el-table-column label="CRUD 上限" min-width="190">
+          <template #default="{ row }">
+            <el-tag v-for="operation in row.allowedOperations" :key="operation" size="small" class="tag">
+              {{ operation }}
+            </el-tag>
+            <span v-if="!row.allowedOperations?.length" class="muted">仅结构查看</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="查看结构" width="96">
+          <template #default="{ row }">
+            <el-tag :type="row.allowTableInfo ? 'success' : 'info'" size="small">
+              {{ row.allowTableInfo ? '允许' : '不允许' }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="235" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
             <el-button link type="primary" @click="openMetadata(row)">表/列</el-button>
@@ -144,8 +159,25 @@
         <el-form-item label="时区">
           <el-input v-model="form.timezone" placeholder="可选，例如 Asia/Shanghai" />
         </el-form-item>
+        <el-form-item label="CRUD 上限">
+          <el-checkbox-group v-model="form.allowedOperations">
+            <el-checkbox v-for="operation in CRUD_OPERATIONS" :key="operation" :label="operation">
+              {{ operation }}
+            </el-checkbox>
+          </el-checkbox-group>
+          <div class="field-hint">
+            SELECT 不代表允许查看结构；查看结构也不赋予 SELECT。历史记录与生成/修改后的有效权限不会静默扩大到新的能力。
+          </div>
+        </el-form-item>
+        <el-form-item label="查看表结构">
+          <el-switch v-model="form.allowTableInfo" />
+          <div class="field-hint">
+            独立能力，可供只有 table-info 的 Token/授权使用。收缩或停用会影响已有凭据的有效权限。
+          </div>
+        </el-form-item>
         <el-form-item label="启用">
           <el-switch v-model="form.enabled" />
+          <div class="field-hint">停用是暂停；恢复后仍按当前 Token/授权/数据源能力交集计算，不代表撤销。</div>
         </el-form-item>
       </el-form>
       <template #footer>
@@ -192,9 +224,11 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { api, errorMessage } from '../api'
+import { api, errorMessage, errorStatus } from '../api'
+import { createAsyncScope } from '../asyncScope'
+import { CRUD_OPERATIONS, hasAnyCapability } from '../capabilities'
 
 const items = ref([])
 const drivers = ref([])
@@ -204,6 +238,11 @@ const saving = ref(false)
 const testing = ref(false)
 const editingId = ref(null)
 const editingVersion = ref(null)
+const capabilitiesReady = ref(true)
+const originalCapabilities = ref({ allowedOperations: [], allowTableInfo: false })
+const loadScope = createAsyncScope()
+const metadataScope = createAsyncScope()
+const columnsScope = createAsyncScope()
 const hasPassword = ref(false)
 const urlMasked = ref(false)
 const passwordMode = ref('KEEP')
@@ -233,6 +272,8 @@ const form = reactive({
   maxConcurrency: 5,
   connectionTimeoutMs: 3000,
   timezone: '',
+  allowedOperations: [...CRUD_OPERATIONS],
+  allowTableInfo: false,
 })
 
 const driverOptions = computed(() => drivers.value.filter(
@@ -253,7 +294,11 @@ function resetForm() {
     maxConcurrency: 5,
     connectionTimeoutMs: 3000,
     timezone: '',
+    allowedOperations: [...CRUD_OPERATIONS],
+    allowTableInfo: false,
   })
+  capabilitiesReady.value = true
+  originalCapabilities.value = { allowedOperations: [], allowTableInfo: false }
   passwordMode.value = 'KEEP'
   urlMasked.value = false
 }
@@ -266,6 +311,7 @@ function driverText(row) {
 }
 
 async function load(targetPage = page.value) {
+  const request = loadScope.next()
   loading.value = true
   page.value = targetPage
   try {
@@ -281,13 +327,20 @@ async function load(targetPage = page.value) {
         enabled: filters.enabled === '' ? undefined : filters.enabled,
       }),
     ])
+    if (!loadScope.isCurrent(request)) {
+      return
+    }
     drivers.value = driverItems
     items.value = pageResult.items || []
     total.value = pageResult.total || 0
   } catch (error) {
-    ElMessage.error(errorMessage(error))
+    if (loadScope.isCurrent(request)) {
+      ElMessage.error(errorMessage(error))
+    }
   } finally {
-    loading.value = false
+    if (loadScope.isCurrent(request)) {
+      loading.value = false
+    }
   }
 }
 
@@ -323,7 +376,14 @@ function openEdit(row) {
     maxConcurrency: row.maxConcurrency,
     connectionTimeoutMs: row.connectionTimeoutMs,
     timezone: row.timezone || '',
+    allowedOperations: [...(row.allowedOperations || [])],
+    allowTableInfo: Boolean(row.allowTableInfo),
   })
+  capabilitiesReady.value = Array.isArray(row.allowedOperations)
+  originalCapabilities.value = {
+    allowedOperations: [...(row.allowedOperations || [])],
+    allowTableInfo: Boolean(row.allowTableInfo),
+  }
   editingId.value = row.id
   editingVersion.value = row.version
   hasPassword.value = row.hasPassword
@@ -345,6 +405,8 @@ function buildPayload({ forTest = false } = {}) {
     connectionTimeoutMs: form.connectionTimeoutMs,
     timezone: form.timezone?.trim() || null,
     enabled: form.enabled,
+    allowedOperations: [...form.allowedOperations],
+    allowTableInfo: form.allowTableInfo,
   }
   if (!editingId.value) {
     payload.password = form.password
@@ -393,6 +455,9 @@ async function test() {
 }
 
 async function save() {
+  if (saving.value) {
+    return
+  }
   if (!form.name.trim()) {
     ElMessage.warning('请输入数据源名称')
     return
@@ -409,6 +474,28 @@ async function save() {
     ElMessage.warning('选择 REPLACE 时必须输入新密码；保持原密码请选择 KEEP')
     return
   }
+  if (editingId.value && !capabilitiesReady.value) {
+    ElMessage.warning('数据源能力尚未完整加载，请关闭后重新打开再保存')
+    return
+  }
+  if (!hasAnyCapability(form.allowedOperations, form.allowTableInfo)) {
+    ElMessage.warning('至少保留一项能力：一个 CRUD 操作或查看表结构')
+    return
+  }
+  if (editingId.value && capabilitiesShrinking()) {
+    try {
+      await ElMessageBox.confirm(
+        '收缩数据源能力会立即影响已有 Token、旧 API Key 的有效权限；停用只是暂停，恢复后仍按当前权限计算。确认保存吗？',
+        '能力收缩确认',
+        { type: 'warning', confirmButtonText: '确认保存', cancelButtonText: '取消' }
+      )
+    } catch (error) {
+      if (error === 'cancel' || error === 'close') {
+        return
+      }
+      throw error
+    }
+  }
   saving.value = true
   try {
     const payload = buildPayload()
@@ -421,10 +508,29 @@ async function save() {
     dialogVisible.value = false
     await load(page.value)
   } catch (error) {
-    ElMessage.error(errorMessage(error))
+    if (errorStatus(error) === 409) {
+      await load(page.value)
+      ElMessage.error('数据源已被其他操作修改，列表已重新加载；请关闭当前编辑后重新打开，再对比并保存')
+    } else {
+      ElMessage.error(errorMessage(error))
+    }
   } finally {
     saving.value = false
   }
+}
+
+function capabilitiesShrinking() {
+  if (!editingId.value) {
+    return false
+  }
+  const original = new Set(originalCapabilities.value.allowedOperations || [])
+  const now = new Set(form.allowedOperations || [])
+  for (const operation of original) {
+    if (!now.has(operation)) {
+      return true
+    }
+  }
+  return originalCapabilities.value.allowTableInfo && !form.allowTableInfo
 }
 
 async function remove(row) {
@@ -449,6 +555,7 @@ function tableLabel(table) {
 }
 
 async function openMetadata(row) {
+  const request = metadataScope.next()
   metadataSource.value = row
   metadataVisible.value = true
   metadataLoading.value = true
@@ -456,11 +563,18 @@ async function openMetadata(row) {
   columns.value = []
   tables.value = []
   try {
-    tables.value = await api.listTables(row.id)
+    const result = await api.listTables(row.id)
+    if (metadataScope.isCurrent(request)) {
+      tables.value = result
+    }
   } catch (error) {
-    ElMessage.error(errorMessage(error))
+    if (metadataScope.isCurrent(request)) {
+      ElMessage.error(errorMessage(error))
+    }
   } finally {
-    metadataLoading.value = false
+    if (metadataScope.isCurrent(request)) {
+      metadataLoading.value = false
+    }
   }
 }
 
@@ -468,20 +582,34 @@ async function selectTable(table) {
   if (!table) {
     return
   }
+  const request = columnsScope.next()
   selectedTable.value = table
   columnsLoading.value = true
   columns.value = []
   try {
-    columns.value = await api.listColumns(metadataSource.value.id, table.table, {
+    const result = await api.listColumns(metadataSource.value.id, table.table, {
       catalog: table.catalog,
       schema: table.schema,
     })
+    if (columnsScope.isCurrent(request)) {
+      columns.value = result
+    }
   } catch (error) {
-    ElMessage.error(errorMessage(error))
+    if (columnsScope.isCurrent(request)) {
+      ElMessage.error(errorMessage(error))
+    }
   } finally {
-    columnsLoading.value = false
+    if (columnsScope.isCurrent(request)) {
+      columnsLoading.value = false
+    }
   }
 }
+
+onBeforeUnmount(() => {
+  loadScope.invalidate()
+  metadataScope.invalidate()
+  columnsScope.invalidate()
+})
 
 onMounted(() => load(1))
 </script>

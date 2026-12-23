@@ -50,10 +50,17 @@ export function clearSession() {
   currentUser = null
   csrfToken = null
   refreshPromise = null
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+    window.dispatchEvent(new CustomEvent('app-session-cleared'))
+  }
 }
 
 export function getCurrentUser() {
   return currentUser
+}
+
+export function getSessionGeneration() {
+  return sessionGeneration
 }
 
 function redirectToLogin() {
@@ -154,6 +161,14 @@ client.interceptors.response.use(
 
 export function errorMessage(error) {
   return error?.response?.data?.message || error?.message || '请求失败'
+}
+
+export function errorStatus(error) {
+  return error?.response?.status || 0
+}
+
+export function errorCode(error) {
+  return error?.response?.data?.code || ''
 }
 
 export const api = {
@@ -436,6 +451,88 @@ export const api = {
 
   async resetUserPassword(id, newPassword) {
     const { data } = await client.post(`/api/admin/users/${id}/reset-password`, { newPassword })
+    return data
+  },
+
+  async listUserGrants(userId, params = {}) {
+    const { data } = await client.get(`/api/admin/users/${userId}/data-source-grants`, { params })
+    return data
+  },
+
+  async createUserGrant(userId, payload) {
+    const { data } = await client.post(`/api/admin/users/${userId}/data-source-grants`, payload)
+    return data
+  },
+
+  async getGrant(id) {
+    const { data } = await client.get(`/api/admin/data-source-grants/${id}`)
+    return data
+  },
+
+  async updateGrant(id, payload) {
+    const { data } = await client.put(`/api/admin/data-source-grants/${id}`, payload)
+    return data
+  },
+
+  async revokeGrant(id, version) {
+    const { data } = await client.post(`/api/admin/data-source-grants/${id}/revoke`, { version })
+    return data
+  },
+
+  async listMyDataSources() {
+    const { data } = await client.get('/api/me/data-sources')
+    return data.items || []
+  },
+
+  async listMyTables(dataSourceId, params = {}) {
+    const { data } = await client.get(`/api/me/data-sources/${dataSourceId}/tables`, { params })
+    return data
+  },
+
+  async listMyColumns(dataSourceId, table, params = {}) {
+    const { data } = await client.get(`/api/me/data-sources/${dataSourceId}/columns`, {
+      params: { ...params, table },
+    })
+    return data.columns || []
+  },
+
+  async listMyTokensPage(params = {}) {
+    const { data } = await client.get('/api/me/tokens/page', { params })
+    return data
+  },
+
+  async getMyToken(id) {
+    const { data } = await client.get(`/api/me/tokens/${id}`)
+    return data
+  },
+
+  async createMyToken(payload) {
+    const { data } = await client.post('/api/me/tokens', payload)
+    return data
+  },
+
+  async updateMyToken(id, payload) {
+    const { data } = await client.put(`/api/me/tokens/${id}`, payload)
+    return data
+  },
+
+  async rotateMyToken(id) {
+    const { data } = await client.post(`/api/me/tokens/${id}/rotate`)
+    return data
+  },
+
+  async revokeMyToken(id) {
+    const { data } = await client.post(`/api/me/tokens/${id}/revoke`)
+    return data
+  },
+
+  async deleteMyToken(id) {
+    const { data } = await client.post(`/api/me/tokens/${id}/delete`)
+    return data
+  },
+
+  async deleteMyTokens(ids) {
+    const { data } = await client.post('/api/me/tokens/delete', { ids })
     return data
   },
 }
