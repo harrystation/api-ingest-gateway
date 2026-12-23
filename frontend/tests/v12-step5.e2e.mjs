@@ -89,6 +89,108 @@ async function confirmMessageBox(page) {
   await box.waitFor({ state: 'hidden' })
 }
 
+function raceGate() {
+  let resolve
+  const promise = new Promise((done) => { resolve = done })
+  return { promise, resolve }
+}
+async function verifyDelayedRotationLogout(page, rowName, apiPrefix) {
+  const arrived = raceGate()
+  const releaseRotation = raceGate()
+  const logoutArrived = raceGate()
+  const releaseLogout = raceGate()
+  let returnedToken = ''
+  const rotatePattern = '**' + apiPrefix + '/*/rotate'
+  const logoutPattern = '**/api/auth/logout'
+  await page.route(rotatePattern, async (route) => {
+    const response = await route.fetch()
+    assert.equal(response.status(), 200)
+    returnedToken = (await response.json()).token
+    arrived.resolve()
+    await releaseRotation.promise
+    await route.fulfill({ response })
+  })
+  await page.route(logoutPattern, async (route) => {
+    logoutArrived.resolve()
+    await releaseLogout.promise
+    await route.continue()
+  })
+  try {
+    const row = page.locator('.el-table__row').filter({ hasText: rowName }).first()
+    await row.waitFor()
+    await row.getByRole('button', { name: '轮换', exact: true }).click()
+    await confirmMessageBox(page)
+    await arrived.promise
+    await page.getByRole('button', { name: '退出登录' }).click()
+    await logoutArrived.promise
+    const seen = page.waitForResponse((response) => response.url().endsWith('/rotate'))
+    releaseRotation.resolve()
+    await seen
+    // Logout is deliberately held so the old component remains mounted.
+    await delay(150)
+    assert.equal(await page.getByRole('dialog', { name: 'Token 已生成', exact: true }).isVisible(), false)
+    const values = await page.locator('input').evaluateAll((inputs) => inputs.map((input) => input.value))
+    assert.equal(values.includes(returnedToken), false)
+  } finally {
+    releaseRotation.resolve()
+    releaseLogout.resolve()
+    await page.waitForURL('**/#/login')
+    await page.unroute(rotatePattern)
+    await page.unroute(logoutPattern)
+  }
+}
+async function verifyDelayedMetadataSwitch(page) {
+  const arrived = raceGate()
+  const release = raceGate()
+  const source = (id, name, table) => ({
+    dataSourceId: id, dataSourceName: name, grantVersion: 1,
+    allowedTables: [{ table }], effectiveAllowedOperations: ['SELECT'],
+    effectiveAllowTableInfo: true,
+  })
+  const pattern = '**/api/me/data-sources**'
+  await page.route(pattern, async (route) => {
+    const url = new URL(route.request().url())
+    if (url.pathname.endsWith('/columns') && url.pathname.includes('/99001/')) {
+      arrived.resolve()
+      await release.promise
+      await route.fulfill({ json: { columns: [{ columnName: 'RACE_A_ONLY', typeName: 'INT' }] } })
+    } else if (url.pathname.endsWith('/columns')) {
+      await route.fulfill({ json: { columns: [{ columnName: 'RACE_B_ONLY', typeName: 'INT' }] } })
+    } else if (url.pathname.endsWith('/tables')) {
+      await route.fulfill({ json: { tables: [{ table: url.pathname.includes('/99001/') ? 'RACE_A' : 'RACE_B' }] } })
+    } else {
+      await route.fulfill({ json: { items: [
+        source('99001', 'Race source A', 'RACE_A'), source('99002', 'Race source B', 'RACE_B'),
+      ] } })
+    }
+  })
+  try {
+    await page.goto(baseUrl + '/#/me/data-sources')
+    await page.reload()
+    const rowA = page.locator('.el-table__row').filter({ hasText: 'Race source A' })
+    await rowA.getByRole('button', { name: '表 / 列', exact: true }).click()
+    const popupA = page.getByRole('dialog', { name: '表 / 列：Race source A', exact: true })
+    await popupA.locator('.el-table__row').filter({ hasText: 'RACE_A' }).click()
+    await arrived.promise
+    await popupA.locator('.el-dialog__headerbtn').click()
+    await popupA.waitFor({ state: 'hidden' })
+    await page.locator('.el-table__row').filter({ hasText: 'Race source B' })
+      .getByRole('button', { name: '表 / 列', exact: true }).click()
+    const popupB = page.getByRole('dialog', { name: '表 / 列：Race source B', exact: true })
+    const seen = page.waitForResponse((response) => response.url().includes('/99001/columns'))
+    release.resolve()
+    await seen
+    await delay(150)
+    assert.equal((await popupB.textContent()).includes('RACE_A_ONLY'), false)
+    await popupB.locator('.el-table__row').filter({ hasText: 'RACE_B' }).click()
+    await popupB.getByText('RACE_B_ONLY', { exact: true }).waitFor()
+    await popupB.locator('.el-dialog__headerbtn').click()
+    await popupB.waitFor({ state: 'hidden' })
+  } finally {
+    release.resolve()
+    await page.unroute(pattern)
+  }
+}
 async function login(page, username, password) {
   await page.goto(`${baseUrl}/#/login`)
   await page.getByPlaceholder('请输入用户名').fill(username)
@@ -833,8 +935,11 @@ try {
   await adminPage.locator('.el-form-item').filter({ hasText: '用户' }).locator('.el-select').click()
   await adminPage.getByRole('option', { name: new RegExp(userB) }).last().click()
   await adminPage.getByRole('button', { name: '查询', exact: true }).click()
-  const bGrantRow = adminPage.locator('.el-table__row').filter({ hasText: mainDataSourceName }).first()
+  const bGrantRow = adminPage.locator('.el-table__row').filter({ hasText: mainDataSourceName }).filter({ hasText: userB }).first()
   await bGrantRow.waitFor()
+  await bGrantRow.getByRole('button', { name: '编辑' }).click()
+  const conflictDialog = dialogWithText(adminPage, '编辑用户授权')
+  await conflictDialog.waitFor()
   const bGrant = grantBCreate
   await expectStatus(await request.put(`/api/admin/data-source-grants/${bGrant.id}`, {
     headers: { ...auth(adminAccessToken), 'Content-Type': 'application/json' },
@@ -845,9 +950,7 @@ try {
       version: 0,
     },
   }), 200, 'bump grant B')
-  await bGrantRow.getByRole('button', { name: '编辑' }).click()
-  const conflictDialog = dialogWithText(adminPage, '编辑用户授权')
-  await conflictDialog.waitFor()
+
   await conflictDialog.getByRole('button', { name: '保存' }).click()
   await confirmMessageBox(adminPage)
   await adminPage.getByText('服务端最新版本').waitFor()
@@ -980,6 +1083,22 @@ try {
   assert.equal((await aPage.evaluate(() => JSON.stringify(localStorage))).includes(freshToken.token), false)
   await shot(aPage, '18-account-switch.png')
 
+  // Review regressions: real browser responses deliberately arrive after scope changes.
+  await verifyDelayedMetadataSwitch(aPage)
+  const raceUserSession = await apiLogin(userB, userBNewPassword)
+  const raceUserToken = await expectStatus(await request.post('/api/me/tokens', {
+    headers: { ...auth(raceUserSession.accessToken), 'Content-Type': 'application/json' },
+    data: {
+      name: 'race-user-' + suffix, dataSourceId: Number(mainDataSource.id),
+      allowedTables: [aiTable], allowedOperations: ['INSERT'], allowTableInfo: false,
+      enabled: true, expiresAt: null,
+    },
+  }), 200, 'create delayed-rotation USER fixture')
+  assert.ok(raceUserToken.tokenInfo.id)
+  await navigate(aPage, '我的 Token', '我的 Token')
+  await verifyDelayedRotationLogout(aPage, 'race-user-' + suffix, '/api/me/tokens')
+  await verifyDelayedRotationLogout(adminPage, 'step5-verify-' + suffix, '/api/admin/tokens')
+  console.log('V12_STEP5_DELAYED_RACES_OK')
   assert.deepEqual(pageErrors, [])
   console.log('V12_STEP5_BROWSER_OK')
 } finally {

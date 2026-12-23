@@ -87,6 +87,7 @@
       v-model="metadataVisible"
       :title="`表 / 列：${metadataSource?.dataSourceName || ''}`"
       width="980px"
+      @close="closeMetadata"
       destroy-on-close
     >
       <el-row :gutter="16">
@@ -195,7 +196,20 @@ function createToken(row) {
   router.push({ path: '/me/tokens', query: { create: '1', dataSourceId: String(row.dataSourceId) } })
 }
 
+function closeMetadata() {
+  tablesScope.invalidate()
+  columnsScope.invalidate()
+  tablesLoading.value = false
+  columnsLoading.value = false
+  tables.value = []
+  columns.value = []
+  selectedTable.value = null
+  tablesError.value = ''
+  columnsError.value = ''
+}
+
 async function openMetadata(row) {
+  closeMetadata()
   metadataSource.value = row
   metadataVisible.value = true
   selectedTable.value = null
@@ -251,8 +265,7 @@ async function selectTable(table) {
 
 onBeforeUnmount(() => {
   loadScope.invalidate()
-  tablesScope.invalidate()
-  columnsScope.invalidate()
+  closeMetadata()
 })
 
 onMounted(load)

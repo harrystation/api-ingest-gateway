@@ -18,3 +18,15 @@ export function createAsyncScope() {
     },
   }
 }
+
+/** Responses must belong to the same view lifetime and authentication session. */
+export function createLifecycleScope(getSessionGeneration) {
+  let version = 0
+  return {
+    capture() { return { version, session: getSessionGeneration() } },
+    isCurrent(snapshot) {
+      return snapshot.version === version && snapshot.session === getSessionGeneration()
+    },
+    invalidate() { version += 1 },
+  }
+}

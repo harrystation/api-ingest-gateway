@@ -53,7 +53,7 @@
 
 MySQL 8.3.0，配置从本地测试 JSON 程序化读取，凭据只进入进程环境变量，随机临时 schema；未写入 Git、报告或命令参数。
 
-- `verify-v12-step4-mysql.ps1`：`RESULT=PASS`；V8 空库/V1→V8/V7→V8 迁移基线通过，`MySqlStep4IT` 4 项、`MySqlUserTokenIT` 3 项通过。
+- `verify-v12-step4-mysql.ps1`：`RESULT=PASS`；V8 空库/V1→V8/V7→V8 迁移基线通过，`MySqlStep4IT` 5 项、`MySqlUserTokenIT` 3 项通过。
 - `verify-v12-step2-mysql.ps1`：`MySqlGrantIT` 3 项通过。
 - 后端改动后重跑；未改变 MySQL 迁移/表结构。
 
@@ -85,7 +85,7 @@ MySQL 8.3.0，配置从本地测试 JSON 程序化读取，凭据只进入进程
 
 ## 未覆盖与已知限制
 
-- 鉴权后的慢响应和双击重复提交没有在浏览器中人为注入延迟；异步 scope 6 项测试和会话竞态 7 项测试覆盖状态保护，所有表单有 `saving` 防重入。没有单独的双击浏览器断言。
+- 初版只有 helper/会话测试，不足以证明组件防重入。下文 review 修复增加了实际组件逻辑测试和真实浏览器延迟响应场景；双击轮换由组件测试覆盖，未宣称浏览器双击断言。
 - 旧 V1.1 `step7-admin.e2e.mjs` 的 USER no-access 断言已被 Step 5 角色设计取代，未重跑完整旧浏览器脚本；Step 5 浏览器脚本覆盖 ADMIN 登录、数据源、用户、授权、Token、日志与 TABLE_INFO，但未重测驱动上传 UI、旧 API Key、审计/清理/设置的全部 V1.1 页面。
 - 浏览器验收使用隔离 H2 元数据库/目标库和真实 Edge；未做真实 MySQL 浏览器、生产网络、HTTPS 反向代理、多实例集群或 Step 6 发布验收。
 - 隔离浏览器临时 JAR 由脚本构建并在结束后清理；最终隔离打包 hash 来自同一源码的独立临时构建，未覆盖 `backend/target` 中被预览锁定的 JAR。
@@ -96,3 +96,30 @@ MySQL 8.3.0，配置从本地测试 JSON 程序化读取，凭据只进入进程
 ## 停止状态
 
 Step 5 完成并停在 review。未推送、未部署、未停止现有预览、未修改运行服务器、未进入 Step 6。
+
+## Step 5 review 直接修复与最终复验
+
+基线 6fb3225；未改 Java/迁移 V1～V8/版本号，未推送、部署或停止 3316 预览。
+
+### 已修复
+
+- ADMIN/USER Token 轮换在确认前捕获会话与页面生命周期，确认后/请求前及响应后校验；清理会话、离开页面后不再展示旧响应明文。创建响应也补齐页面离开检查。
+- 同一个 Token 从确认到请求完成期间只允许一次轮换，按钮 loading/disabled，finally 解除；不是自动重试。
+- 打开另一个数据源、关闭表结构弹窗及页面卸载时，同时使旧表/列请求失效并清空数据与 loading/error，防止 A 的列落到 B 弹窗。
+- 新增 step5-component-races.test.mjs：直接执行实际 SFC setup 逻辑，13 项覆盖旧轮换响应、旧确认、卸载、双击、正常轮换、创建后离开、元数据切换/关闭/正常查询。该层使用受控依赖，不是浏览器 DOM 测试。
+- v12-step5.e2e.mjs 新增真实 Edge 网络延迟：ADMIN/USER 的真实轮换响应先扣住，退出清理会话且保持旧页面挂载后再释放，验证明文不回填；元数据 A 列响应扣住、关闭并打开 B 后释放，验证不串列且 B 新查询正常。元数据延迟使用明确的模拟响应，仅用于前端竞态断言。
+- 修正原有 409 测试准备竞态：先打开旧版本编辑，再更新后台版本，随后保存必须触发冲突。保留原断言。测试同路由重载也显式执行。
+- 前端静态资源已重新构建并嵌入隔离 JAR。
+
+### 本轮实际执行
+
+- 前端测试：26 项通过，0 fail/skip（原 7 会话 + 6 helper + 新 13 组件竞态）。
+- pnpm build：成功；单 chunk >500 kB 警告仍在，不是失败。
+- verify-v12-step4-mysql.ps1：退出码 0，RESULT=PASS；包含 V8 迁移基线、MySqlStep4IT 5 项、MySqlUserTokenIT 3 项，全通过。纠正旧报告的 4 项计数；schema 由脚本清理。
+- 隔离源码副本 package：退出码 0；JAR 31,517,139 bytes。
+- 最终 JAR SHA-256：BE7D236AEAA6E039B74F78553E0CE27EBEB532C47A5F1F91F515FCC03CAEB211。
+- 使用该最终 JAR 在隔离 3320 实例执行完整 Edge 脚本：退出码 0，V12_STEP5_DELAYED_RACES_OK、V12_STEP5_BROWSER_OK、BROWSER_RESULT=PASS。旧 3316 未动。
+- git diff --check 通过。此次无 Java 变动，未重复运行 H2 全量；上文 296 项为此前基线，不写成本轮新结果。
+- 首轮浏览器暴露原 409 准备竞态，第二轮新增同路由模拟场景未触发重载；均修正测试准备后重跑，最终上述完整脚本通过，未删除或降低断言。
+
+本轮修复验证通过，可进入第 6 步最终验收；整体 V1.2 尚未完成发布验收。详细执行说明见 V1_2_STEP6_EXECUTION_PLAN.md。不推送、不部署，不将本轮结果宣称为生产上线通过。

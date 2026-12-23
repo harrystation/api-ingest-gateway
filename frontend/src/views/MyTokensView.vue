@@ -163,7 +163,8 @@
             <el-button
               link
               type="primary"
-              :disabled="row.revoked || row.expired || !sourceAvailable(row)"
+              :loading="rotatingIds.has(row.id)"
+              :disabled="row.revoked || row.expired || !sourceAvailable(row) || rotatingIds.has(row.id)"
               @click="rotate(row)"
             >
               轮换
@@ -308,7 +309,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { api, errorMessage, errorStatus, getSessionGeneration } from '../api'
-import { createAsyncScope } from '../asyncScope'
+import { createAsyncScope, createLifecycleScope } from '../asyncScope'
 import { hasAnyCapability, mergeTableOptions, tableFromKey, tableKey, tableLabel } from '../capabilities'
 
 const route = useRoute()
@@ -326,6 +327,8 @@ const deleting = ref(false)
 const dialogVisible = ref(false)
 const rawDialogVisible = ref(false)
 const rawToken = ref('')
+const actionScope = createLifecycleScope(getSessionGeneration)
+const rotatingIds = reactive(new Set())
 const saving = ref(false)
 const editingId = ref(null)
 const editingRow = ref(null)
@@ -560,7 +563,7 @@ async function save() {
   if (!validate()) {
     return
   }
-  const session = getSessionGeneration()
+  const action = actionScope.capture()
   saving.value = true
   try {
     const allowedTables = form.allowedTables.map(tableFromKey)
@@ -575,7 +578,7 @@ async function save() {
         enabled: form.enabled,
         expiresAt,
       })
-      if (session === getSessionGeneration()) {
+      if (actionScope.isCurrent(action)) {
         ElMessage.success('Token 已更新')
         dialogVisible.value = false
         await reloadLegalPage()
@@ -590,7 +593,7 @@ async function save() {
         enabled: form.enabled,
         expiresAt,
       })
-      if (session === getSessionGeneration()) {
+      if (actionScope.isCurrent(action)) {
         dialogVisible.value = false
         rawToken.value = created.token
         rawDialogVisible.value = true
@@ -598,7 +601,7 @@ async function save() {
       }
     }
   } catch (error) {
-    if (session !== getSessionGeneration()) {
+    if (!actionScope.isCurrent(action)) {
       return
     }
     if (errorStatus(error) === 409) {
@@ -614,27 +617,30 @@ async function save() {
 }
 
 async function rotate(row) {
+  if (rotatingIds.has(row.id)) { return }
+  rotatingIds.add(row.id)
+  const action = actionScope.capture()
   try {
     await ElMessageBox.confirm(
-      `确定轮换 Token「${row.name}」吗？旧 Token 会立即撤销，新明文只显示一次。`,
+      '确定轮换 Token「' + row.name + '」吗？旧 Token 会立即撤销，新明文只显示一次。',
       '轮换确认',
       { type: 'warning', confirmButtonText: '确认轮换', cancelButtonText: '取消' }
     )
+    if (!actionScope.isCurrent(action)) { return }
     const result = await api.rotateMyToken(row.id)
+    if (!actionScope.isCurrent(action)) { return }
     rawToken.value = result.token
     rawDialogVisible.value = true
     await reloadLegalPage()
   } catch (error) {
-    if (error === 'cancel' || error === 'close') {
-      return
-    }
+    if (!actionScope.isCurrent(action) || error === 'cancel' || error === 'close') { return }
     if (errorStatus(error) === 409) {
       await reloadLegalPage()
-      ElMessage.error('Token 或授权状态已变化，列表已重新加载')
-    } else {
-      ElMessage.error(errorMessage(error))
-    }
-  }
+      if (actionScope.isCurrent(action)) {
+        ElMessage.error('Token 或授权状态已变化，列表已重新加载')
+      }
+    } else { ElMessage.error(errorMessage(error)) }
+  } finally { rotatingIds.delete(row.id) }
 }
 
 async function revoke(row) {
@@ -690,6 +696,7 @@ function clearSecret() {
 }
 
 function onSessionCleared() {
+  actionScope.invalidate()
   listScope.invalidate()
   dataSourceScope.invalidate()
   rawDialogVisible.value = false
@@ -698,6 +705,7 @@ function onSessionCleared() {
 }
 
 function cleanup() {
+  actionScope.invalidate()
   listScope.invalidate()
   dataSourceScope.invalidate()
   rawDialogVisible.value = false

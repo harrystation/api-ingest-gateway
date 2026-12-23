@@ -140,7 +140,7 @@
         <el-table-column label="操作" width="240" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" :disabled="row.revoked" @click="openEdit(row)">编辑</el-button>
-            <el-button link type="primary" :disabled="row.revoked || row.expired" @click="rotate(row)">轮换</el-button>
+            <el-button link type="primary" :loading="rotatingIds.has(row.id)" :disabled="row.revoked || row.expired || rotatingIds.has(row.id)" @click="rotate(row)">轮换</el-button>
             <el-button v-if="!row.revoked" link type="danger" @click="revoke(row)">撤销</el-button>
             <el-button v-else link type="danger" :disabled="deleting" @click="removeTokens([row.id])">删除</el-button>
           </template>
@@ -291,7 +291,7 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { api, errorMessage, errorStatus, getSessionGeneration } from '../api'
-import { createAsyncScope } from '../asyncScope'
+import { createAsyncScope, createLifecycleScope } from '../asyncScope'
 import { hasAnyCapability } from '../capabilities'
 
 const operationOptions = ['INSERT', 'SELECT', 'UPDATE', 'DELETE']
@@ -321,6 +321,8 @@ const saving = ref(false)
 const dialogVisible = ref(false)
 const rawDialogVisible = ref(false)
 const rawToken = ref('')
+const actionScope = createLifecycleScope(getSessionGeneration)
+const rotatingIds = reactive(new Set())
 const editingId = ref(null)
 const editingRow = ref(null)
 const editingGrant = ref(null)
@@ -606,7 +608,7 @@ async function save() {
     ElMessage.warning('至少选择一项能力：一个 CRUD 操作或查看表结构')
     return
   }
-  const session = getSessionGeneration()
+  const action = actionScope.capture()
   saving.value = true
   try {
     const payload = {
@@ -621,14 +623,14 @@ async function save() {
     }
     if (editingId.value) {
       await api.updateToken(editingId.value, payload)
-      if (session === getSessionGeneration()) {
+      if (actionScope.isCurrent(action)) {
         ElMessage.success('保存成功')
         dialogVisible.value = false
         await reloadLegalPage()
       }
     } else {
       const created = await api.createToken(payload)
-      if (session === getSessionGeneration()) {
+      if (actionScope.isCurrent(action)) {
         rawToken.value = created.token
         rawDialogVisible.value = true
         dialogVisible.value = false
@@ -636,7 +638,7 @@ async function save() {
       }
     }
   } catch (error) {
-    if (session !== getSessionGeneration()) {
+    if (!actionScope.isCurrent(action)) {
       return
     }
     if (errorStatus(error) === 409) {
@@ -659,26 +661,30 @@ async function reloadLegalPage() {
 }
 
 async function rotate(row) {
+  if (rotatingIds.has(row.id)) { return }
+  rotatingIds.add(row.id)
+  const action = actionScope.capture()
   try {
     await ElMessageBox.confirm(
-      `确定轮换 Token「${row.name}」吗？旧 Token 会立即撤销。`,
+      '确定轮换 Token「' + row.name + '」吗？旧 Token 会立即撤销，新明文只显示一次。',
       '轮换确认',
-      { type: 'warning' }
+      { type: 'warning', confirmButtonText: '确认轮换', cancelButtonText: '取消' }
     )
-    const rotated = await api.rotateToken(row.id)
-    rawToken.value = rotated.token
+    if (!actionScope.isCurrent(action)) { return }
+    const result = await api.rotateToken(row.id)
+    if (!actionScope.isCurrent(action)) { return }
+    rawToken.value = result.token
     rawDialogVisible.value = true
     await reloadLegalPage()
   } catch (error) {
-    if (error !== 'cancel' && error !== 'close') {
-      if (errorStatus(error) === 409) {
-        await reloadLegalPage()
+    if (!actionScope.isCurrent(action) || error === 'cancel' || error === 'close') { return }
+    if (errorStatus(error) === 409) {
+      await reloadLegalPage()
+      if (actionScope.isCurrent(action)) {
         ElMessage.error('Token 或授权状态已变化，列表已重新加载')
-      } else {
-        ElMessage.error(errorMessage(error))
       }
-    }
-  }
+    } else { ElMessage.error(errorMessage(error)) }
+  } finally { rotatingIds.delete(row.id) }
 }
 
 async function removeTokens(ids) {
@@ -724,6 +730,7 @@ function clearSecret() {
 }
 
 function onSessionCleared() {
+  actionScope.invalidate()
   loadScope.invalidate()
   tablesScope.invalidate()
   rawDialogVisible.value = false
@@ -746,6 +753,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  actionScope.invalidate()
   window.removeEventListener('app-session-cleared', onSessionCleared)
   loadScope.invalidate()
   tablesScope.invalidate()

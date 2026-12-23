@@ -157,3 +157,9 @@ Step 2 管理接口：[docs/DRIVER_DATASOURCE_API.md](DRIVER_DATASOURCE_API.md)
 - [V1_2_STEP5_ACCEPTANCE.md](V1_2_STEP5_ACCEPTANCE.md)：Step 5 页面/路由/手册、H2/前端/MySQL/隔离浏览器、409/元数据/换号/批次验收、OpenAPI/打包和未覆盖项。
 
 Step 1 的设计/契约已通过 review；8 个原确认项按用户答复冻结，见设计文档第 13 节，不再等待逐项确认。Step 2/3/4 已通过 review；Step 5 已完成并等待 review，当前不进入 Step 6、不推送、不部署。
+
+### Step 5 review 修复后的交接
+
+ADMIN/USER Token 轮换响应加会话与页面生命周期检查及防重入；创建响应补页面离开检查；元数据弹窗切换/关闭同时失效表与列请求。前端 26 项通过；真实 MySQL Step4 5 项/UserToken 3 项及迁移脚本通过；最终隔离 JAR 的完整 Edge 流程与新增延迟场景通过。未改迁移/版本/运行服务，未推送部署。
+
+Step 5 已修复并验证，下一步为 Step 6 最终验收。详见 V1_2_STEP6_EXECUTION_PLAN.md；历史“Step 5 等待 review”描述由本段取代。Step 6 未执行，不提前发布。
