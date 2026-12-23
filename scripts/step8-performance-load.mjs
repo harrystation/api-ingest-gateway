@@ -113,6 +113,8 @@ async function createDataSource(name, maxConcurrency) {
     connectionTimeoutMs: 3000,
     timezone: 'UTC',
     enabled: true,
+    allowedOperations: ['INSERT', 'SELECT', 'UPDATE', 'DELETE'],
+    allowTableInfo: true,
   })
   if (response.status !== 200) {
     throw new Error(`datasource create failed status=${response.status}`)
@@ -135,6 +137,41 @@ async function createToken(name, dataSourceId, table, operations) {
   return response.json
 }
 
+async function createUserWorkloadToken(username, dataSourceId) {
+  const password = 'PerfUser-Only9!'
+  const created = await request('POST', '/api/admin/users', adminState.accessToken, {
+    username, password, role: 'USER', enabled: true,
+  })
+  if (created.status !== 200) throw new Error('performance user creation failed status=' + created.status)
+  const granted = await request('POST', '/api/admin/users/' + created.json.id + '/data-source-grants', adminState.accessToken, {
+    dataSourceId, allowedTables: [{ table: 'PERF_ITEMS' }],
+    allowedOperations: ['INSERT', 'SELECT', 'UPDATE', 'DELETE'], allowTableInfo: true,
+  })
+  if (granted.status !== 200) throw new Error('performance grant failed status=' + granted.status)
+  const first = await login(username, password)
+  const changed = await request('POST', '/api/auth/change-password', first.accessToken, { oldPassword: password, newPassword: password + 'x' })
+  if (changed.status !== 200) throw new Error('performance initial password change failed status=' + changed.status)
+  const session = await login(username, password + 'x')
+  const token = await request('POST', '/api/me/tokens', session.accessToken, {
+    name: username, dataSourceId, allowedTables: [{ table: 'PERF_ITEMS' }],
+    allowedOperations: ['INSERT', 'SELECT', 'UPDATE', 'DELETE'], allowTableInfo: true, enabled: true,
+  })
+  if (token.status !== 200) throw new Error('USER performance token failed status=' + token.status)
+  return token.json
+}
+
+function workerTableInfo(token, endAt) {
+  return (async () => {
+    while (Date.now() < endAt) {
+      const started = performance.now()
+      try {
+        const response = await request('POST', '/api/v1/table-info', token, { table: 'PERF_ITEMS', includeSample: true })
+        record('table_info_sample', response.status, performance.now() - started)
+      } catch (error) { record('table_info_sample', 0, performance.now() - started, String(error?.name)) }
+      await sleep(1000)
+    }
+  })()
+}
 function record(workload, status, latencyMs, error) {
   let entry = stats.get(workload)
   if (!entry) {
@@ -333,11 +370,8 @@ async function main() {
   const token = adminState.accessToken
   const normalSource = await createDataSource(`step8-perf-normal-${Date.now()}`, 5)
   const saturatedSource = await createDataSource(`step8-perf-saturated-${Date.now()}`, 1)
-  const normalToken = await createToken(
-    `step8-perf-normal-token-${Date.now()}`,
-    normalSource.id,
-    'PERF_ITEMS',
-    ['INSERT', 'SELECT', 'UPDATE', 'DELETE'])
+  const normalToken = await createUserWorkloadToken('perf-a-' + Date.now(), normalSource.id)
+  const secondUserToken = await createUserWorkloadToken('perf-b-' + Date.now(), normalSource.id)
   const saturatedToken = await createToken(
     `step8-perf-saturated-token-${Date.now()}`,
     saturatedSource.id,
@@ -367,10 +401,10 @@ async function main() {
     workers.push(workerNormalInsert(normalToken.token, 1_000_000_000, endAt))
   }
   for (let i = 0; i < selectWorkers; i++) {
-    workers.push(workerNormalSelect(normalToken.token, endAt))
+    workers.push(workerNormalSelect(secondUserToken.token, endAt))
   }
   for (let i = 0; i < updateWorkers; i++) {
-    workers.push(workerNormalUpdate(normalToken.token, endAt))
+    workers.push(workerNormalUpdate(secondUserToken.token, endAt))
   }
   for (let i = 0; i < deleteWorkers; i++) {
     workers.push(workerNormalDelete(normalToken.token, endAt))
@@ -381,6 +415,7 @@ async function main() {
   for (let i = 0; i < managementWorkers; i++) {
     workers.push(workerManagement(endAt))
   }
+  workers.push(workerTableInfo(secondUserToken.token, endAt))
   await Promise.allSettled(workers)
   const actualDurationSeconds = (Date.now() - new Date(startedAt).getTime()) / 1000
   const endedAt = new Date().toISOString()

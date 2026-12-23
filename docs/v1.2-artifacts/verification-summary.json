@@ -1,0 +1,171 @@
+{
+  "version": "1.2.0",
+  "schema": 8,
+  "backendFull": {
+    "errors": 0,
+    "failures": 0,
+    "tests": 302,
+    "skipped": 0
+  },
+  "frontend": {
+    "failures": 0,
+    "tests": 26,
+    "build": "PASS"
+  },
+  "mysqlSuites": [
+    {
+      "name": "com.harrystation.ingest.auth.AuthRefreshRaceTests",
+      "tests": 7,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    {
+      "name": "com.harrystation.ingest.auth.MySqlLastAdminIT",
+      "tests": 2,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    {
+      "name": "com.harrystation.ingest.data.MySqlConcurrencyIT",
+      "tests": 1,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    {
+      "name": "com.harrystation.ingest.data.MySqlCrudIT",
+      "tests": 1,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    {
+      "name": "com.harrystation.ingest.data.MySqlTableTransactionIT",
+      "tests": 1,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    {
+      "name": "com.harrystation.ingest.grant.DataSourceGrantAuditTests",
+      "tests": 1,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    {
+      "name": "com.harrystation.ingest.grant.DataSourceGrantDeletionRaceTests",
+      "tests": 1,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    {
+      "name": "com.harrystation.ingest.grant.MySqlGrantIT",
+      "tests": 3,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    {
+      "name": "com.harrystation.ingest.MultiAccountMysqlIT",
+      "tests": 4,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    {
+      "name": "com.harrystation.ingest.MySqlStep4IT",
+      "tests": 5,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    {
+      "name": "com.harrystation.ingest.MySqlStep7IT",
+      "tests": 3,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    {
+      "name": "com.harrystation.ingest.MySqlStep8IT",
+      "tests": 9,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    {
+      "name": "com.harrystation.ingest.Step7ManagementTests",
+      "tests": 32,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    {
+      "name": "com.harrystation.ingest.token.ApiTokenApiTests",
+      "tests": 11,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    {
+      "name": "com.harrystation.ingest.token.MySqlUserTokenIT",
+      "tests": 3,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    {
+      "name": "com.harrystation.ingest.token.UserTokenConcurrencyTests",
+      "tests": 11,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    }
+  ],
+  "openapi": {
+    "paths": 56,
+    "lint": "PASS",
+    "operationIds": 73
+  },
+  "browser": {
+    "user": "PASS",
+    "admin": "PASS",
+    "delayedRaces": "PASS"
+  },
+  "backup": {
+    "restoredToken": "PASS",
+    "temporarySchemasRemaining": 0,
+    "restoredDriver": "PASS",
+    "tables": 18,
+    "restoredPassword": "PASS",
+    "rows": 55,
+    "migrations": 8
+  },
+  "shutdown": {
+    "inflight": 200,
+    "seconds": 5.76,
+    "queued": 503,
+    "newDuringDrain": 503
+  },
+  "linuxStage": {
+    "schemaRemoved": true,
+    "inserts": 16,
+    "framework404": true,
+    "concurrentUsers": 2,
+    "crossUser404": true,
+    "migrations": 8,
+    "revoked401": true,
+    "scope403": true,
+    "finalRows": 15,
+    "mysql": "8.4.13"
+  },
+  "artifact": {
+    "sha256": "4A4527BD0B4DBD29343E2EDCBD529C129FB64338E379E86E9E2A447228FC11BF",
+    "file": "ai-ingest-gateway-1.2.0.jar",
+    "bytes": 31517885
+  }
+}

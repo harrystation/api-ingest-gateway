@@ -163,3 +163,5 @@ Step 1 的设计/契约已通过 review；8 个原确认项按用户答复冻结
 ADMIN/USER Token 轮换响应加会话与页面生命周期检查及防重入；创建响应补页面离开检查；元数据弹窗切换/关闭同时失效表与列请求。前端 26 项通过；真实 MySQL Step4 5 项/UserToken 3 项及迁移脚本通过；最终隔离 JAR 的完整 Edge 流程与新增延迟场景通过。未改迁移/版本/运行服务，未推送部署。
 
 Step 5 已修复并验证，下一步为 Step 6 最终验收。详见 V1_2_STEP6_EXECUTION_PLAN.md；历史“Step 5 等待 review”描述由本段取代。Step 6 未执行，不提前发布。
+### V1.2.0 最终交付
+Step 6 已完成：302后端/26前端、冻结包MySQL与浏览器、30分钟稳定性、恢复和停机通过；服务器已按用户本轮授权升级，账号/密码/数据源保留，schema V8。历史待review/禁止发布停止点由本轮明确发布授权取代。详见 V1_2_STEP6_ACCEPTANCE.md、V1_2_DEPLOYMENT.md。

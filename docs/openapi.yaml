@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: API Data Gateway API
-  version: 1.2.0-step5
+  version: 1.2.0
   license:
     name: Internal proprietary use only
     url: https://github.com/harrystation/ai-ingest-gateway

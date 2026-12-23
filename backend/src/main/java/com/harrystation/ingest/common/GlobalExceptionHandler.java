@@ -87,6 +87,32 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ErrorResponse> handleOther(Exception ex, HttpServletRequest request) {
+        if (ex instanceof org.springframework.beans.TypeMismatchException) {
+            return ResponseEntity.badRequest().body(error("VALIDATION_ERROR", "参数类型不合法", request));
+        }
+        if (ex instanceof org.springframework.web.ErrorResponse framework) {
+            int status = framework.getStatusCode().value();
+            String code = switch (status) {
+                case 400 -> "VALIDATION_ERROR";
+                case 404 -> "NOT_FOUND";
+                case 405 -> "METHOD_NOT_ALLOWED";
+                case 406 -> "NOT_ACCEPTABLE";
+                case 413 -> "PAYLOAD_TOO_LARGE";
+                case 415 -> "UNSUPPORTED_MEDIA_TYPE";
+                default -> status >= 500 ? "INTERNAL_ERROR" : "REQUEST_REJECTED";
+            };
+            String message = switch (status) {
+                case 400 -> "请求参数不合法";
+                case 404 -> "接口或资源不存在";
+                case 405 -> "不支持此请求方法";
+                case 406 -> "无法提供请求的响应类型";
+                case 413 -> "请求体过大";
+                case 415 -> "不支持的 Content-Type";
+                default -> status >= 500 ? "服务器内部错误" : "请求无法处理";
+            };
+            if (status >= 500) { log.error("Framework error, traceId={}", traceId(request), ex); }
+            return ResponseEntity.status(status).headers(framework.getHeaders()).body(error(code, message, request));
+        }
         log.error("Unhandled error, traceId={}", traceId(request), ex);
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
             .body(error("INTERNAL_ERROR", "服务器内部错误", request));

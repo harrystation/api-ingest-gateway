@@ -153,7 +153,7 @@ public final class Step8PerfTarget {
     }
 
     private static void stats(String schema, String sinceIso, String output) throws Exception {
-        Instant since = parseSince(sinceIso);
+        Instant since = parseSince(sinceIso).truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
         Map<String, Long> byStatus = new LinkedHashMap<>();
         Map<String, Map<String, Long>> byOperation = new LinkedHashMap<>();
         List<Long> queue = new ArrayList<>();
@@ -185,7 +185,8 @@ public final class Step8PerfTarget {
             }
         }
         Map<String, Object> out = new LinkedHashMap<>();
-        out.put("since", sinceIso);
+        out.put("since", since.toString());
+        out.put("requestedSince", sinceIso);
         out.put("total", total);
         out.put("byStatus", byStatus);
         out.put("byOperation", byOperation);

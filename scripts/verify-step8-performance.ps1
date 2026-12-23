@@ -11,7 +11,8 @@ param(
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $backend = Join-Path $repoRoot 'backend'
-$jar = Join-Path $backend 'target\ai-ingest-gateway-1.1.0.jar'
+. (Join-Path $PSScriptRoot 'verification-common.ps1')
+$jar = Get-GatewayArtifactPath -BackendPath $backend
 if (-not (Test-Path -LiteralPath $jar)) {
     throw "Backend jar not found: $jar. Run mvnw -DskipTests package first."
 }
@@ -207,6 +208,11 @@ try {
     & $java -cp $classpath com.harrystation.ingest.tools.Step8PerfTarget stats $metaSchema $sinceIso $logStats
     if ($LASTEXITCODE -ne 0) { throw 'Could not aggregate data call logs' }
 
+    $logged = Get-Content -LiteralPath $logStats -Raw | ConvertFrom-Json
+    if ([long]$logged.total -ne [long]$client.runtimeAfter.metrics.executedCount) {
+        throw 'Data-call log count does not match completed data executions'
+    }
+    "PERF_LOG_COUNT_MATCH=$($logged.total)"
     Stop-LockHelper
     if ($monitorJob) {
         Stop-Job -Job $monitorJob -ErrorAction SilentlyContinue

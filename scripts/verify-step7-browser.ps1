@@ -7,8 +7,9 @@ param(
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $backend = Join-Path $repoRoot 'backend'
+. (Join-Path $PSScriptRoot 'verification-common.ps1')
 $frontend = Join-Path $repoRoot 'frontend'
-$jar = Join-Path $backend 'target\ai-ingest-gateway-1.1.0.jar'
+$jar = Get-GatewayArtifactPath -BackendPath $backend
 $h2Jar = Get-ChildItem (Join-Path $env:USERPROFILE '.m2\repository\com\h2database\h2') -Recurse -Filter 'h2-*.jar' -ErrorAction SilentlyContinue |
     Where-Object { $_.Name -notmatch 'sources|javadoc' } |
     Sort-Object LastWriteTime -Descending |

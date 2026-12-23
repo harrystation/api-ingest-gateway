@@ -6,6 +6,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $backend = Join-Path $repoRoot 'backend'
+. (Join-Path $PSScriptRoot 'verification-common.ps1')
 if (-not (Test-Path -LiteralPath $ConfigPath)) {
     throw "MySQL test config not found: $ConfigPath"
 }
@@ -20,7 +21,7 @@ $mvnw = Join-Path $backend 'mvnw.cmd'
 if (-not (Test-Path -LiteralPath $mvnw)) {
     throw "Maven wrapper not found under $backend"
 }
-$jar = Join-Path $backend 'target\ai-ingest-gateway-1.1.0.jar'
+$jar = Get-GatewayArtifactPath -BackendPath $backend
 $config = Get-Content -LiteralPath $ConfigPath -Raw | ConvertFrom-Json
 if (-not ([string]$config.host) -or -not ([string]$config.port) `
         -or -not ([string]$config.username) -or -not ([string]$config.password)) {

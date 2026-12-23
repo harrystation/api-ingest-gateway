@@ -2,6 +2,7 @@ param([int]$BackendPort=3443,[int]$ProxyPort=3444,[int]$CdpPort=9444)
 $ErrorActionPreference='Stop'
 $repoRoot=Split-Path -Parent $PSScriptRoot
 $backend=Join-Path $repoRoot 'backend'
+. (Join-Path $PSScriptRoot 'verification-common.ps1')
 $java=Join-Path $env:JAVA_HOME 'bin/java.exe'
 $edge=Join-Path ${env:ProgramFiles(x86)} 'Microsoft/Edge/Application/msedge.exe'
 foreach($port in @($BackendPort,$ProxyPort,$CdpPort)) {
@@ -14,7 +15,7 @@ $names=@('COOKIE_TEST_BACKEND','COOKIE_TEST_PROXY_PORT','COOKIE_TEST_EDGE_CDP')
 $saved=@{};foreach($name in $names){$saved[$name]=[Environment]::GetEnvironmentVariable($name,'Process')}
 $app=$null;$browser=$null
 try {
-    $args=@('-jar','target/ai-ingest-gateway-1.1.0.jar',"--server.port=$BackendPort",'--server.address=127.0.0.1',
+    $args=@('-jar',(Get-GatewayArtifactPath -BackendPath $backend),"--server.port=$BackendPort",'--server.address=127.0.0.1',
         '--spring.datasource.url=jdbc:h2:mem:cookie_final;MODE=MySQL;DB_CLOSE_DELAY=-1',
         '--spring.datasource.driver-class-name=org.h2.Driver','--spring.datasource.username=sa','--spring.datasource.password=',
         '--app.admin.username=admin','--app.admin.password=admin',"--app.storage.root=$root/storage",

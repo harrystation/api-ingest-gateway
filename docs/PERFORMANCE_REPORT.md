@@ -1,3 +1,5 @@
+> V1.2.0 已完成本轮复验；当前结果以 [V1_2_STEP6_ACCEPTANCE.md](V1_2_STEP6_ACCEPTANCE.md) 和 [V1_2_DEPLOYMENT.md](V1_2_DEPLOYMENT.md) 为准。下文 Step8 数字为历史结果。
+
 # Step 8 性能与稳定性实测
 
 日期：2026-12-22

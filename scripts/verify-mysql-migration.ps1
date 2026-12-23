@@ -8,6 +8,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $backend = Join-Path $repoRoot 'backend'
+. (Join-Path $PSScriptRoot 'verification-common.ps1')
 if (-not (Test-Path -LiteralPath $ConfigPath)) {
     throw "MySQL test config not found: $ConfigPath"
 }
@@ -66,7 +67,7 @@ function Start-TestApp([string]$Tag, [string]$Schema, [string]$AdminPassword, [s
     $env:SERVER_PORT = [string]$AppPort
     $env:APP_ADMIN_PASSWORD = $AdminPassword
     $process = Start-Process -FilePath $java `
-        -ArgumentList @('-jar', 'target\ai-ingest-gateway-1.1.0.jar', '--server.address=127.0.0.1') `
+        -ArgumentList @('-jar', (Get-GatewayArtifactPath -BackendPath $backend), '--server.address=127.0.0.1') `
         -WorkingDirectory $backend `
         -RedirectStandardOutput $out `
         -RedirectStandardError $err `

@@ -1,4 +1,4 @@
-# V1.2 User Guide (development; runtime version remains 1.1.0)
+# V1.2.0 User Guide
 
 ## Setup
 

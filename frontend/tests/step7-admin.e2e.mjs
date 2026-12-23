@@ -382,7 +382,7 @@ try {
   await confirmMessageBox()
   await page.waitForFunction(name => [...document.querySelectorAll('.el-table__row')].filter(row => row.textContent.includes(name)).length === 1, tokenName)
   await tokenRow.locator('.el-checkbox').click()
-  await page.getByRole('button', { name: '批量删除已撤销Token', exact: true }).click()
+  await page.getByRole('button', { name: /批量删除已撤销\s*Token/ }).click()
   await confirmMessageBox()
   await page.waitForFunction(name => ![...document.querySelectorAll('.el-table__row')].some(row => row.textContent.includes(name)), tokenName)
   await shot('11b-token-deleted.png')
@@ -530,7 +530,7 @@ try {
   await page.locator('.el-table__row').filter({ hasText: userUsername }).first().waitFor()
   await shot('18-users.png')
 
-  // Logout admin, then exercise the USER first-login and no-access boundary.
+  // Logout admin, then exercise the USER first-login and V1.2 role boundary.
   await page.getByRole('button', { name: '退出登录' }).click()
   await page.waitForURL('**/#/login')
   const userFirst = await login(userUsername, userPassword)
@@ -539,7 +539,7 @@ try {
   await changePassword(userPassword, userPassword + '!')
   const userLogin = await login(userUsername, userPassword + '!')
   assert.equal(userLogin.user.role, 'USER')
-  await page.waitForURL('**/#/no-access')
+  await page.waitForURL('**/#/me/data-sources')
   const userToken = userLogin.accessToken
   const denied = await page.evaluate(async (token) => {
     const response = await fetch('/api/admin/settings', {
@@ -549,8 +549,8 @@ try {
   }, userToken)
   assert.equal(denied, 403)
   await page.goto(`${baseUrl}/#/datasources`)
-  await page.waitForURL('**/#/no-access')
-  await shot('19-user-no-access.png')
+  await page.waitForURL('**/#/me/data-sources')
+  await shot('19-user-role-boundary.png')
   await page.getByRole('button', { name: '退出登录' }).click()
   await page.waitForURL('**/#/login')
 

@@ -1,8 +1,8 @@
-# V1.2 使用说明（开发中；运行版本仍为 1.1.0）
+# V1.2.0 使用说明
 
 ## 1. 启动与准备
 
-运行 JDK17，构建时先在 frontend 执行 pnpm install --frozen-lockfile 和 pnpm run build，再在 backend 执行 .\mvnw.cmd -DskipTests package。启动 java -jar backend/target/ai-ingest-gateway-1.1.0.jar。以 backend 为工作目录启动时，JAR路径改成 target/ai-ingest-gateway-1.1.0.jar；保持工作目录和 APP_STORAGE_ROOT 固定，避免换目录后读取另一份开发H2数据库。
+运行 JDK17，构建时先在 frontend 执行 pnpm install --frozen-lockfile 和 pnpm run build，再在 backend 执行 .\mvnw.cmd -DskipTests package。启动 java -jar backend/target/ai-ingest-gateway-1.2.0.jar。以 backend 为工作目录启动时，JAR路径改成 target/ai-ingest-gateway-1.2.0.jar；保持工作目录和 APP_STORAGE_ROOT 固定，避免换目录后读取另一份开发H2数据库。
 
 访问 http://127.0.0.1:3316/ 。生产使用MySQL元数据库、持久化驱动目录、独立APP_CRYPTO_KEY与APP_JWT_SECRET及HTTPS，按 DEPLOYMENT.md 配置。元数据库存网关配置，目标数据库存业务数据，二者职责不同。
 

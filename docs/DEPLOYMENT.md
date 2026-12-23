@@ -1,6 +1,6 @@
 # 部署说明（V1 单实例）
 
-适用版本：v1.1.0；数据库 schema V6。Step 8/V1.0.0 的历史验收使用 V5；本次新增 Token 软删除迁移 V6。
+适用版本：v1.2.0；数据库 schema V8。V7 增加数据源能力和用户授权，V8 增加 Token 归属及 table-info 权限；V1～V6 未修改。旧 Step 8 记录为历史验收，本轮证据见 V1_2_STEP6_ACCEPTANCE.md。
 
 **V1 默认且推荐单实例部署。** 多实例的共享数据库约束、清理互斥、配置缓存和登录失败计数边界见 [STEP8_ACCEPTANCE.md](STEP8_ACCEPTANCE.md) 第十节；不能把“两个进程启动成功”视为多实例部署验收通过。
 
@@ -37,7 +37,7 @@
 ## 3. 元数据库与迁移
 
 1. 创建独立元数据库与账号。Flyway 需要 `CREATE/ALTER/INDEX/DROP` 等迁移权限；运行时可收敛为业务表的 DML 权限，但升级窗口需临时放开 DDL。
-2. 应用以 `spring.flyway.enabled=true` 启动，自动迁移到 V6：V3 增加 `cleanup.schedule`，V4 增加 `admin_settings_state`，V5 增加六个查询索引，V6 增加 api_token_archive 软删除标记表。
+2. 应用以 `spring.flyway.enabled=true` 启动，自动迁移到 V8：V3 增加 `cleanup.schedule`，V4 增加 `admin_settings_state`，V5 增加六个查询索引，V6 增加 api_token_archive 软删除标记表，V7 增加授权与当前指针，V8 增加 Token 归属和独立 table-info。
 3. 真实 MySQL 迁移已分别验证空库 V1→V5、带旧用户/数据源/API Key 数据从 V1 升级、重复启动无重复迁移、旧密码哈希保留。脚本：`scripts/verify-mysql-migration.ps1`。
 4. 不要在已有生产 schema 上手改 `flyway_schema_history`。升级前先做可恢复备份。
 5. schema V4/V5 是新增表/索引，但**应用代码不支持自动 down migration**；回退见 [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md)。
@@ -46,7 +46,7 @@
 
 ```powershell
 # 示例；生产应由服务管理器注入密钥并启动
-java -jar ai-ingest-gateway-1.1.0.jar
+java -jar ai-ingest-gateway-1.2.0.jar
 ```
 
 - 本地启动后的管理端入口：`http://127.0.0.1:3316/`。
@@ -82,14 +82,14 @@ java -jar ai-ingest-gateway-1.1.0.jar
 
 ## 8. 安全与运行边界
 
-- 管理端与数据 API 分权：ADMIN 配置数据源/Token；USER 不能调用 `/api/admin/**`；机器 Token 不能访问管理 API。
+- 管理端与数据 API 分权：ADMIN 配置数据源能力/用户授权/Token；USER 通过 /api/me 自助管理自己的 Token，不能调用 `/api/admin/**`；机器 Token 不能访问管理 API。
 - 敏感配置只来自环境变量/部署密钥，不在设置中心返回或修改。
 - Token 明文只在一次创建/轮换对话框中显示；前端不写入 localStorage/URL。
 - 管理审计不记录请求体、密码、原始 Token、凭据 URL、SQL 或异常栈。数据源/驱动/清理的成功审计在请求完成后写入；设置/用户/Token 的成功审计与业务同事务。
 - 清理四任务只处理元数据日志表，不修改目标业务库。清理为单实例互斥。
 - 运行指标是当前实例快照，不是集群聚合。
 - 元数据备份/恢复演练见 [BACKUP_RESTORE.md](BACKUP_RESTORE.md)。恢复的是网关配置/元数据，不是目标业务库数据。
-- 本次发布候选不包含应用/应用成员授权、自助 Token、endpoint 模板或元数据缓存。
+- V1.2 包含 USER 数据源授权与自助 Token；不包含应用/应用成员模型、endpoint 模板、元数据缓存或集群协调。
 
 ## 9. 升级与回退边界
 
@@ -106,3 +106,11 @@ java -jar ai-ingest-gateway-1.1.0.jar
 - 后端测试、前端测试/构建、打包、MySQL 迁移/端到端、真实浏览器、性能与故障验收结果。
 - 元数据/插件目录备份恢复演练和回退方案。
 - 未验证项、风险、发布阻塞项。**发布候选条件不等于已获准上线。**
+
+## V1.2 升级与回滚
+
+升级前停止应用，备份 MySQL 元数据库、APP_STORAGE_ROOT、服务配置和私有环境配置，保留原 JAR。使用相同 APP_CRYPTO_KEY/APP_JWT_SECRET 启动 1.2.0，Flyway 自动执行缺失的 V7/V8；历史 Token 归类为 ADMIN，table-info 默认 false。不要重置已有账号密码。
+
+回滚不是只换旧 JAR：先停新程序，恢复升级前元数据库与对应驱动/配置，再启动旧程序。升级后新增授权、Token、配置的恢复边界以备份时间为准；目标业务库写入不由网关元数据备份回滚。禁止修改历史 Flyway checksum 或在未恢复元库时让旧程序连接 V8。
+
+本次已有内网 HTTP 部署配置会保留；这不等同于已验证 HTTPS。开放外网前按本文 HTTPS/Origin/Cookie 要求配置并验证，不在升级中擅自变更其他服务。

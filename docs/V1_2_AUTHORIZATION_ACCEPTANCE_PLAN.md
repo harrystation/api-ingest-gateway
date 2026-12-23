@@ -58,7 +58,7 @@
 | 24 | 数据源停用/重新启用与删除 | 停用不自动改写授权/Token，请求失败和队列取消生效；重新启用按当前授权重新可用（默认）；有授权历史时数据源不能物理删除并返回 `DATASOURCE_IN_USE` | H2、MySQL |
 | 25 | 角色变更为 ADMIN | 已有用户授权/Token 不被自动删除或扩展；不再获得新的自助 Token 入口（默认）；ADMIN 可管理、撤销它们 | H2、MySQL、浏览器 |
 | 26 | 缓存/分页/排序/错误码 | 授权/Token 分页 envelope、白名单排序、`status` 过滤、404 防泄漏、409 版本冲突、400 校验、403 权限、401 未认证与当前错误约定一致 | H2、MySQL、浏览器 |
-| 27 | 无敏感信息泄漏 | 所有响应/审计/日志/错误不出现密码、完整 JDBC URL、Token hash、明文或数据库连接用户名；USER 数据源投影不含连接配置 | H2、MySQL、浏览器 |
+| 27 | 无敏感信息泄漏 | USER 投影、数据面响应、错误、审计和日志不泄漏连接凭据或 Token 秘密；ADMIN 配置接口可按契约返回非秘密 URL/数据库用户名，密码、Token hash/密文不返回 | H2、MySQL、浏览器 |
 | 28 | 数据源 CRUD/tableInfo 变更审计 | 仅写 `DATASOURCE_UPDATE` 并标出 CRUD/`allowTableInfo` 变化，不生成/伪装 `DATA_SOURCE_GRANT_REVOKE` | H2 |
 | 29 | USER 首次登录未改密 | `/api/me/**` 返回 403 `PASSWORD_CHANGE_REQUIRED`；改密后才可访问；不能提前创建 Token | H2、Browser |
 | 30 | ADMIN Token 的创建人停用/降级 | 该 ADMIN Token 不自动撤销；仍遵守数据源当前启用/操作上限；显式撤销才失效；创建人只记审计 | H2、MySQL |
