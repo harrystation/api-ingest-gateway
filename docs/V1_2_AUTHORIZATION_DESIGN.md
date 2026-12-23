@@ -1,6 +1,6 @@
 # V1.2 用户数据源授权设计
 
-状态：**Step 1 已通过 review；Step 2 进行中（本文件仍是全部 V1.2 的设计基线）**。Step 1 的 table-info、当前授权指针复合外键、锁外元数据校验与锁/版本矩阵已冻结；Step 2 只实现数据源能力上限和 ADMIN 用户授权后端/V7，不实现 USER Token、table-info 执行或前端。
+状态：**Step 1 已通过 review；Step 2 已实现并等待 review（本文件仍是全部 V1.2 的设计基线）**。Step 2 已实现数据源能力上限/`allowTableInfo`、ADMIN 用户授权后端、V7、真实表身份校验、锁/版本/审计；USER Token、Token 关联失效、table-info 执行、运行时上限拦截和前端仍属后续步骤。
 
 基线与版本：
 
@@ -180,7 +180,7 @@ effectiveTableInfo
 
 - 只有当前有效授权可编辑；通过版本号做乐观检查，版本不匹配返回 409 `VERSION_CONFLICT`。
 - 只能修改表集合、CRUD 操作集合和 `allowTableInfo`；用户、数据源不变；修改后仍必须至少有一项能力。
-- 编辑成功时，**该授权关联的所有用户 Token 在同一事务内失效**。首版规则是直接撤销这些 Token（`revoked_at`），不保留“改回原范围/重新开启 tableInfo 后恢复旧 Token”的语义；用户需要重新创建 Token。
+- 编辑成功时，**该授权关联的所有用户 Token 在同一事务内失效**。首版规则是直接撤销这些 Token（`revoked_at`），不保留“改回原范围/重新开启 tableInfo 后恢复旧 Token”的语义；用户需要重新创建 Token。**Step 2 尚未创建 V8 Token 关联字段，因此本步只递增授权版本并写审计，不执行 Token 失效；该行为在 Step 3/4 随 Token 关联和运行时拦截完整接入，不能标为 Step 2 已验收。**
 - 编辑失败（例如表验证失败、操作超出数据源上限）必须整体回滚，不留下成功审计或部分改动。
 - 页面必须在保存前提示“将使该授权下所有现有 Token 失效”。
 
@@ -524,7 +524,7 @@ data_source（如依赖/修改）
 
 ## 10. 审计与可观测性
 
-- 新增管理审计动作：`DATA_SOURCE_GRANT_CREATE`、`DATA_SOURCE_GRANT_UPDATE`、`DATA_SOURCE_GRANT_REVOKE`；对象类型 `data_source_grant`；摘要包含目标 userId、数据源、版本、影响 Token 数量，不包含密码、JDBC URL 或 Token 明文。
+- 新增管理审计动作：`DATA_SOURCE_GRANT_CREATE`、`DATA_SOURCE_GRANT_UPDATE`、`DATA_SOURCE_GRANT_REVOKE`；对象类型 `data_source_grant`；摘要包含目标 userId、数据源、版本、CRUD 能力、`allowTableInfo` 和表数量，不包含密码、JDBC URL 或 Token 明文。**Step 2 不含影响 Token 数量；该字段随 Step 3 Token 关联接入。**
 - ADMIN 对用户 Token 的编辑/轮换/撤销/删除沿用 `TOKEN_*` 动作，摘要增加归属用户/授权信息；创建人记为 ADMIN。
 - USER 自助 Token 操作写入同一审计表，操作者记为 USER（已确认；实现时扩展 `/api/me/**` 审计上下文，记录真实 actor/IP/trace）。失败/未通过认证的请求按现有语义记录；登录/认证失败不伪造业务成功。
 - 用户停用/启用沿用 `USER_UPDATE`，摘要补充失效的用户 Token 数量；角色/停用与 Token 失效同事务。
@@ -601,4 +601,4 @@ Token 页面（ADMIN 与 USER 共用行为、不同数据范围）：
 
 - 本文件、API 契约和验收计划是 Step 1 全部产出；review 修复追加在 `6ae8609` 之后，没有创建 Java 类、Vue 组件、SQL 文件或修改运行中服务。
 - 当前工作区在修复前为干净 `6ae8609`；本步骤只新增/更新 Markdown 文档。
-- 下一步只有在 review 通过后才开始 Step 2：数据源上限与用户授权后端（包括 `allowTableInfo` 字段）。
+- Step 2 数据源上限与 ADMIN 用户授权后端（包括 `allowTableInfo` 字段、V7、测试和验收记录）已完成并等待 review；Step 3 只有在 Step 2 review 通过后才开始。Step 2 未改 V1～V6、未创建 V8、未实现 USER Token/table-info/完整前端、未部署。

@@ -1,6 +1,6 @@
 # V1.2 用户数据源授权验收计划
 
-状态：**Step 1 已通过 review；Step 2 进行中（本计划仍是全部 V1.2 的验收基线）**。Step 2 只执行数据源能力与 ADMIN 授权后端相关的 H2/MySQL 验收；USER Token、table-info 执行和完整前端验收属于后续步骤。
+状态：**Step 1 已通过 review；Step 2 已实现并等待 review（本计划仍是全部 V1.2 的验收基线）**。Step 2 已执行数据源能力与 ADMIN 授权后端相关的 H2/真实 MySQL 验收；完整 Step 2 证据见 [V1_2_STEP2_ACCEPTANCE.md](V1_2_STEP2_ACCEPTANCE.md)。USER Token、`/api/v1/table-info` 执行、运行时上限拦截和完整前端验收仍属于后续步骤，不能因本计划列出而视为已验收。
 
 基线：`7538e7f`（v1.1.0），迁移 V1～V6，V1.1 验收记录 229 项后端测试通过；V1.2 新增 V7/V8 后必须保持 V1.1 行为。
 

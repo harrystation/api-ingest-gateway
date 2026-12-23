@@ -1,12 +1,17 @@
 openapi: 3.0.3
 info:
   title: API Data Gateway API
-  version: 1.1.0
+  version: 1.2.0-step2
   license:
     name: Internal proprietary use only
     url: https://github.com/harrystation/ai-ingest-gateway
   description: |
     Step 8 release-acceptance contract for machine-token data execution, admin authentication, users, tokens, data sources and runtime management.
+
+    Implemented through V1.2 Step 2 (development; not a released V1.2):
+    - data source `allowedOperations` / `allowTableInfo` capability fields and V7 migration
+    - ADMIN user data source grant history/current pointer, physical-table validation, version conflict and audit
+    - V1.2 Step 2 does NOT yet implement USER self-service `/api/me`, `POST /api/v1/table-info` execution, token owner/grant fields, or the complete frontend. Those remain future work and are not described here as available.
 
     Implemented through Step 8:
     - `POST /api/v1/data` JSON input plugin with INSERT, SELECT, UPDATE and DELETE
@@ -28,6 +33,8 @@ tags:
     description: Login, refresh, logout, registration switch, current user and password change.
   - name: Users
     description: ADMIN user management and the last-admin protection.
+  - name: DataSourceGrants
+    description: ADMIN user data source grant history/current authorizations (V1.2 Step 2).
   - name: Tokens
     description: Machine token lifecycle, table/operation grants, rotation and revocation.
   - name: InputPlugins
@@ -338,6 +345,186 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '404':
           $ref: '#/components/responses/NotFound'
+
+  /api/admin/users/{userId}/data-source-grants:
+    parameters:
+      - $ref: '#/components/parameters/GrantUserId'
+    get:
+      operationId: getAdminUserDataSourceGrants
+      tags: [DataSourceGrants]
+      summary: List a user's data source grants
+      description: Default status is active. Effective operations/table-info are saved grant values intersected with the current data source limits; revoked history is returned when requested.
+      security:
+        - adminBearer: []
+      parameters:
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [active, revoked, all]
+            default: active
+        - name: page
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            default: 1
+        - name: pageSize
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: sort
+          in: query
+          schema:
+            type: string
+            enum: [id, createdAt, updatedAt]
+            default: id
+        - name: direction
+          in: query
+          schema:
+            type: string
+            enum: [asc, desc]
+            default: desc
+      responses:
+        '200':
+          description: Paged grant history/current rows
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DataSourceGrantPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      operationId: postAdminUserDataSourceGrants
+      tags: [DataSourceGrants]
+      summary: Create a user data source grant
+      description: The target user must be USER and may be disabled. The data source must be enabled. Tables are resolved through real JDBC metadata and stored as normalized physical identities. The request must have at least one capability; only table-info is allowed.
+      security:
+        - adminBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DataSourceGrantCreateRequest'
+      responses:
+        '200':
+          description: Created grant and current pointer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DataSourceGrant'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /api/admin/data-source-grants/{grantId}:
+    parameters:
+      - $ref: '#/components/parameters/GrantId'
+    get:
+      operationId: getAdminDataSourceGrant
+      tags: [DataSourceGrants]
+      summary: Get a grant
+      description: A non-current/history grant is returned by id with revoked=true. The response contains effective operations/table-info, not token secrets.
+      security:
+        - adminBearer: []
+      responses:
+        '200':
+          description: Grant
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DataSourceGrant'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      operationId: putAdminDataSourceGrant
+      tags: [DataSourceGrants]
+      summary: Edit a current grant
+      description: user/dataSource are immutable; the current version is required. Success increments version; token linkage/invalidation is deliberately not implemented until Step 3 (no Token owner/grant columns exist in Step 2).
+      security:
+        - adminBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DataSourceGrantUpdateRequest'
+      responses:
+        '200':
+          description: Updated grant
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DataSourceGrant'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /api/admin/data-source-grants/{grantId}/revoke:
+    parameters:
+      - $ref: '#/components/parameters/GrantId'
+    post:
+      operationId: postAdminDataSourceGrantRevoke
+      tags: [DataSourceGrants]
+      summary: Revoke a current grant
+      description: Deletes the current pointer and retains revoked history in the same transaction. The version is required. No restore endpoint exists.
+      security:
+        - adminBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DataSourceGrantRevokeRequest'
+      responses:
+        '200':
+          description: Revoked grant
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DataSourceGrant'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
 
   /api/admin/tokens:
     get:
@@ -1861,6 +2048,20 @@ components:
       schema:
         type: integer
         format: int64
+    GrantUserId:
+      name: userId
+      in: path
+      required: true
+      schema:
+        type: integer
+        format: int64
+    GrantId:
+      name: grantId
+      in: path
+      required: true
+      schema:
+        type: integer
+        format: int64
     DataSourceId:
       name: id
       in: path
@@ -2732,6 +2933,15 @@ components:
           nullable: true
         enabled:
           type: boolean
+        allowedOperations:
+          type: array
+          items:
+            $ref: '#/components/schemas/DataOperation'
+          description: CRUD operations. On create omitted defaults to all four; on update omitted preserves the existing set. Explicit [] is valid only when allowTableInfo is true.
+        allowTableInfo:
+          type: boolean
+          description: Independent table-info capability. On create omitted defaults to false; on update omitted preserves the existing value. Explicit null is treated as omitted.
+          nullable: true
 
     DataSourceResponse:
       type: object
@@ -2782,6 +2992,147 @@ components:
         updatedAt:
           type: string
           format: date-time
+        allowedOperations:
+          type: array
+          items:
+            $ref: '#/components/schemas/DataOperation'
+        allowTableInfo:
+          type: boolean
+
+    DataSourceGrantCreateRequest:
+      type: object
+      additionalProperties: false
+      required: [dataSourceId, allowedTables]
+      properties:
+        dataSourceId:
+          type: integer
+          format: int64
+        allowedTables:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/TableIdentity'
+        allowedOperations:
+          type: array
+          items:
+            $ref: '#/components/schemas/DataOperation'
+          description: Omitted means empty; CRUD operations must be within the data source current limit. At least one of CRUD or table-info is required.
+        allowTableInfo:
+          type: boolean
+          description: Omitted defaults to false. Requires the data source to allow table-info.
+
+    DataSourceGrantUpdateRequest:
+      type: object
+      additionalProperties: false
+      required: [allowedTables, version]
+      properties:
+        allowedTables:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/TableIdentity'
+        allowedOperations:
+          type: array
+          items:
+            $ref: '#/components/schemas/DataOperation'
+          description: Omitted means empty; at least one of CRUD or table-info is required.
+        allowTableInfo:
+          type: boolean
+          description: Omitted means false; at least one of CRUD or table-info is required.
+        version:
+          type: integer
+          format: int64
+          description: Required expected version; stale values return 409 VERSION_CONFLICT.
+
+    DataSourceGrantRevokeRequest:
+      type: object
+      additionalProperties: false
+      required: [version]
+      properties:
+        version:
+          type: integer
+          format: int64
+
+    DataSourceGrant:
+      type: object
+      required:
+        - id
+        - userId
+        - username
+        - dataSourceId
+        - dataSourceName
+        - dataSourceEnabled
+        - allowedTables
+        - allowedOperations
+        - allowTableInfo
+        - effectiveAllowedOperations
+        - effectiveAllowTableInfo
+        - version
+        - revoked
+      properties:
+        id:
+          type: string
+        userId:
+          type: string
+        username:
+          type: string
+        dataSourceId:
+          type: string
+        dataSourceName:
+          type: string
+        dataSourceEnabled:
+          type: boolean
+        allowedTables:
+          type: array
+          items:
+            $ref: '#/components/schemas/TableIdentity'
+        allowedOperations:
+          type: array
+          items:
+            $ref: '#/components/schemas/DataOperation'
+        allowTableInfo:
+          type: boolean
+        effectiveAllowedOperations:
+          type: array
+          items:
+            $ref: '#/components/schemas/DataOperation'
+          description: Saved grant operations intersected with the current data source CRUD limit.
+        effectiveAllowTableInfo:
+          type: boolean
+          description: Saved grant table-info intersected with the current data source table-info switch.
+        version:
+          type: integer
+          format: int64
+        revoked:
+          type: boolean
+        revokedAt:
+          type: string
+          format: date-time
+          nullable: true
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    DataSourceGrantPage:
+      type: object
+      required: [items, total, page, pageSize, totalPages]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/DataSourceGrant'
+        total:
+          type: integer
+          format: int64
+        page:
+          type: integer
+        pageSize:
+          type: integer
+        totalPages:
+          type: integer
 
     TestConnectionRequest:
       type: object

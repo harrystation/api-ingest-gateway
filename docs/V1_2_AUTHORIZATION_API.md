@@ -1,6 +1,6 @@
 # V1.2 用户数据源授权接口契约
 
-状态：**Step 1 已通过 review；Step 2 进行中（本文件是全部 V1.2 的契约基线）**。Step 2 只实现数据源能力字段和 ADMIN 用户授权后端；USER Token、`/api/v1/table-info` 执行和完整前端仍属后续步骤，不能因本文件描述它们而视为已实现。
+状态：**Step 1 已通过 review；Step 2 已实现并等待 review（本文件仍是全部 V1.2 的契约基线）**。Step 2 已实现第 2 节数据源能力字段、第 3 节 ADMIN 用户数据源授权接口、数据源删除引用保护及 V7；第 4 节 USER 自助、第 5.1 节 table-info 执行、Token 归属/授权失效和完整前端仍未实现，不能因本文件描述它们而视为已实现。
 
 基线：`7538e7f`（v1.1.0）。路径、字段和错误码以本文件为准；设计文档第 13 节列出已确认的 8 项与本次 review 修复冻结项。
 
@@ -90,6 +90,8 @@
 - table-info 不属于 CRUD 操作集合，不从 SELECT/INSERT 推导；数据源关闭 `allowTableInfo` 后，所有机器 Token 的 table-info 立即不可用。
 - 该上限约束该数据源的管理员 Token、用户 Token、旧 API Key 和旧 `/api/insert`。
 - 数据源上限收缩不自动改写用户授权/Token 配置；运行时取交集。数据源上限扩大不自动增加 Token 操作。
+- 数据源存在任意授权历史（包括已撤销）时不能物理删除，删除返回 409 `DATASOURCE_IN_USE`，`details.dataSourceGrants` 给出授权引用数。历史保留，不因数据源编辑自动删除。
+- **Step 2 仅完成能力配置/保存和授权后端。数据源 CRUD/`allowTableInfo` 尚未在 `/api/v1/data`、table-info 或旧 `/api/insert` 执行入口强制；运行时接入属于第 4 步。因此 Step 2 不能单独发布到服务器，也不能宣称旧 Token 已受新增上限控制。**
 
 ### 2.2 现有元数据接口不变
 
@@ -151,7 +153,7 @@ GET /api/admin/users/{userId}/data-source-grants
 
 - 用户不存在：404 `NOT_FOUND`。
 - `effectiveAllowedOperations` = 已保存授权 CRUD 操作 ∩ 数据源当前 CRUD 上限；`effectiveAllowTableInfo` = 授权 `allowTableInfo` ∩ 数据源 `allowTableInfo`；不静默改写已保存字段。数据源停用时 `dataSourceEnabled=false`；不改变授权行。
-- 历史授权（`status=all/revoked`）同样返回 `revoked` 和 `revokedAt`；历史行不提供恢复。
+- 历史授权（`status=all/revoked`）同样返回 `revoked` 和 `revokedAt`；历史行不提供恢复。`effectiveAllowedOperations`/`effectiveAllowTableInfo` 仍按“已保存值 ∩ 数据源当前上限”计算，调用方必须同时检查 `revoked`（Step 2 已实现）。
 
 ### 3.2 创建
 
@@ -179,10 +181,11 @@ POST /api/admin/users/{userId}/data-source-grants
 - 只有 table-info、没有 CRUD 操作的授权允许创建。
 - 同一用户/同一数据源已有当前授权：409 `ALREADY_EXISTS`，不覆盖。
 - 用户/数据源不存在：404 `NOT_FOUND`；数据源停用：422 `DATASOURCE_DISABLED`；表不存在/歧义/解析失败：400 `VALIDATION_ERROR`/`METADATA_READ_FAILED`；CRUD 操作或 table-info 超出数据源上限：400 `VALIDATION_ERROR`；目标不是 USER：400 `VALIDATION_ERROR`（已确认）。
+- 目标用户可以被停用（预授权）；请求中不得设置 `id`、`version`、`revokedAt`、`createdBy` 等字段，这些字段和未知字段由 `@JsonIgnoreProperties(ignoreUnknown=false)` 拒绝。用户来自路径，创建来自会话。
 - 成功写入历史授权、当前授权指针和审计，同一事务。
 - 响应：第 3.1 的单个 `GrantResponse`。
 
-审计：`DATA_SOURCE_GRANT_CREATE`, objectType=`data_source_grant`, objectId=新授权 id；摘要含 userId、dataSourceId、版本、操作集合。
+审计：`DATA_SOURCE_GRANT_CREATE`, objectType=`data_source_grant`, objectId=新授权 id；摘要含 userId、dataSourceId、版本、CRUD 操作集合、`allowTableInfo` 和表数量。
 
 ### 3.3 详情
 
@@ -213,15 +216,16 @@ PUT /api/admin/data-source-grants/{grantId}
 
 规则：
 
-- 用户、数据源不可修改；请求中的 `userId`/`dataSourceId` 不允许改变绑定。
+- 用户、数据源不可修改；请求中的 `userId`/`dataSourceId` 不允许改变绑定，出现则按未知字段 400 拒绝。
 - 只能编辑当前有效授权；已撤销返回 409 `GRANT_REVOKED`。
 - `version` 必须匹配，否则 409 `VERSION_CONFLICT`。
-- 表/CRUD 操作/table-info 校验同创建（数据源必须启用、表真实、操作/能力属于数据源上限）；编辑后仍必须至少有一项能力。
-- 同一事务内递增授权版本、失效/撤销该授权关联的全部用户 Token，并写成功审计。旧 Token 即使之后把授权改回原范围/重新开启 table-info 也不恢复。
+- 编辑请求按完整授权配置替换：`allowedTables` 必填且非空，`allowedOperations` 省略视为空，`allowTableInfo` 省略视为 false；编辑后仍必须至少有一项能力。不得用省略推断“保留旧能力”。
+- 表/CRUD 操作/table-info 校验同创建（数据源必须启用、表真实、操作/能力属于数据源上限）。
+- Step 2 在同一事务内递增授权版本并写成功审计；**Token 关联/失效及受影响 Token 数量不在 Step 2 实现范围内**（V8 尚未创建），不能把“编辑已让所有用户 Token 失效”标为本步验收。该语义仍为后续步骤目标，不能单独发布 Step 2 到服务器。
 - 响应为更新后的 `GrantResponse`，`version` 递增。
-- 失败时授权、Token、成功审计全部回滚；独立失败审计照常记录。
+- 失败时授权和成功审计全部回滚；独立失败审计照常记录。
 
-审计：`DATA_SOURCE_GRANT_UPDATE`, 摘要包含影响 Token 数量。
+审计：`DATA_SOURCE_GRANT_UPDATE`, 摘要包含版本、CRUD 操作集合、`allowTableInfo` 和表数量；Step 2 不写 Token 数量。
 
 ### 3.5 撤销
 
@@ -238,11 +242,11 @@ POST /api/admin/data-source-grants/{grantId}/revoke
 规则：
 
 - 只能撤销当前有效授权；已撤销返回 409 `GRANT_REVOKED`；版本不匹配 409 `VERSION_CONFLICT`。
-- 同一事务：删除当前授权指针、写历史 `revoked_at`、递增版本、撤销关联的全部用户 Token、写审计。
+- 同一事务：删除当前授权指针、写历史 `revoked_at`、递增版本、写审计。关联用户 Token 的失效属于后续步骤（V8/Step 3），Step 2 不实现。
 - 撤销后无恢复接口；重新授权只能走第 3.2 节新建，产生新 id。
 - 响应返回更新后的 `GrantResponse`（`revoked=true`，含递增后的 `version`），与编辑响应保持同一资源形态。
 
-审计：`DATA_SOURCE_GRANT_REVOKE`, 摘要包含影响 Token 数量。
+审计：`DATA_SOURCE_GRANT_REVOKE`, 摘要包含 userId、dataSourceId、版本、能力和表数量；Step 2 不写 Token 数量。
 
 ### 3.6 ADMIN 对用户 Token 的管理
 

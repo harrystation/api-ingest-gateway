@@ -108,7 +108,7 @@ Step 2 管理接口：[docs/DRIVER_DATASOURCE_API.md](DRIVER_DATASOURCE_API.md)
 
 ## V1.2 用户数据源授权闭环（v1.2.0）
 
-状态：**Step 1 已通过 review；Step 2 进行中。** 当前只做数据源能力上限、ADMIN 用户数据源授权后端和 V7；尚未实现 USER 自助 Token、table-info 执行接口或完整前端，未部署。
+状态：**Step 1 已通过 review；Step 2 已实现并等待 review。** 本步完成数据源能力上限、ADMIN 用户数据源授权后端和 V7；尚未实现 USER 自助 Token、Token 关联失效、table-info 执行接口、运行时上限拦截或完整前端，未部署。
 基线：`b5edafa`（Step 1 契约）之上继续；运行版本仍为 `v1.1.0`（`7538e7f`），迁移 V1～V6；当前部署状态不变，不修改服务器上的运行文件。
 计划迁移：从 V7 开始；拟拆为 V7（数据源 CRUD/`allow_table_info` + 用户授权历史/当前指针，含复合外键）和 V8（Token 归属/授权关联/`allow_table_info`）；不得修改 V1～V6。
 
@@ -117,7 +117,7 @@ Step 2 管理接口：[docs/DRIVER_DATASOURCE_API.md](DRIVER_DATASOURCE_API.md)
 | 步骤 | 内容 | 状态 |
 |---|---|---|
 | 1 | 冻结角色、权限矩阵、授权生命周期、数据增量、接口契约、兼容规则和验收计划；含独立 table-info/DDL/样本权限 | 已通过 review |
-| 2 | 数据源 CRUD/table-info 上限、用户授权后端（V7） | 进行中 |
+| 2 | 数据源 CRUD/table-info 上限、用户授权后端（V7） | 已实现，待 review |
 | 3 | USER 自助 Token（`/api/me/data-sources`、`/api/me/tokens`、TableInfo-only Token）与 V8 | 未开始 |
 | 4 | 数据执行时权限检查（创建/运行两层）+ `POST /api/v1/table-info` 共用调度/预算/排队重查 | 未开始 |
 | 5 | ADMIN/USER 页面、菜单、归属/table-info 展示、授权/数据源表单 | 未开始 |
@@ -137,11 +137,13 @@ Step 2 管理接口：[docs/DRIVER_DATASOURCE_API.md](DRIVER_DATASOURCE_API.md)
 - 本版 baseline 的 V1.1 验收记录为 229 项后端测试；V1.2 需保持 V1.1 回归通过并补充新测试。
 - Step 1 review 通过后的三个契约细节已补入：创建时 `allowTableInfo` 省略默认 false、更新省略保留原值；table-info 的 DDL 回退不得掩盖超时/取消/连接中断，整个响应受大小预算；表权限在物理身份规范化后求交，不直接比较原始 JSON/字符串。
 - Step 2 的实施边界：数据源能力字段和授权版本/撤销状态本步落库；授权编辑对关联 Token 的失效、Token 绑定授权版本和全部数据面拦截在后续步骤接入，不能把该后续行为标为本步验收。
+- Step 2 验证结果：H2 245 项通过（V1.1 229 + 新增 16；0 失败/错误）；真实 MySQL 8.3.0 的 V6→V7 迁移和 `MySqlGrantIT` 2 项通过；OpenAPI 45 paths / 61 唯一 operationId；临时目录打包成功。详见 [V1_2_STEP2_ACCEPTANCE.md](V1_2_STEP2_ACCEPTANCE.md)。
 
 ### Step 1 文档
 
 - [V1_2_AUTHORIZATION_DESIGN.md](V1_2_AUTHORIZATION_DESIGN.md)：现状与缺口、角色/页面权限、三层权限（含独立 `allowTableInfo`）、授权生命周期、Token 归属、数据库增量（含当前指针复合外键）、锁外元数据校验与锁/版本矩阵、table-info 执行链、审计、页面、兼容与非目标。
 - [V1_2_AUTHORIZATION_API.md](V1_2_AUTHORIZATION_API.md)：ADMIN 授权接口、USER 自助接口、管理端 Token 调整、独立 table-info 接口/DDL/样本/最终权限、错误码、分页/版本、审计和兼容。
-- [V1_2_AUTHORIZATION_ACCEPTANCE_PLAN.md](V1_2_AUTHORIZATION_ACCEPTANCE_PLAN.md)：52 项验收矩阵、H2/MySQL/浏览器层次、迁移、并发和回归出口；含 table-info、历史默认值、复合外键、锁/版本和重查场景。
+- [V1_2_AUTHORIZATION_ACCEPTANCE_PLAN.md](V1_2_AUTHORIZATION_ACCEPTANCE_PLAN.md)：52 项完整验收矩阵、H2/MySQL/浏览器层次、迁移、并发和回归出口；含 table-info、历史默认值、复合外键、锁/版本和重查场景。
+- [V1_2_STEP2_ACCEPTANCE.md](V1_2_STEP2_ACCEPTANCE.md)：Step 2 实际测试结果、V7/MySQL 迁移、锁/版本、安全边界、打包结果和未验证项。
 
-Step 1 的设计/契约已通过 review；8 个原确认项按用户答复冻结，见设计文档第 13 节，不再等待逐项确认。当前进入 Step 2；只等待 Step 2 的 review，不进入第 3/4 步，不部署。
+Step 1 的设计/契约已通过 review；8 个原确认项按用户答复冻结，见设计文档第 13 节，不再等待逐项确认。Step 2 已完成并等待 review；当前只等待 Step 2 的 review，不进入第 3/4 步，不部署。
