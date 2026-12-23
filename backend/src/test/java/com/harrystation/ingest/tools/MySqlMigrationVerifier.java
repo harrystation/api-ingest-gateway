@@ -61,8 +61,8 @@ public class MySqlMigrationVerifier {
             .locations(MIGRATIONS)
             .load();
         MigrateResult first = flyway.migrate();
-        require(first.migrationsExecuted == 7, "empty schema should execute V1 through V7");
-        require("7".equals(flyway.info().current().getVersion().getVersion()), "empty schema should be at V7");
+        require(first.migrationsExecuted == 8, "empty schema should execute V1 through V8");
+        require("8".equals(flyway.info().current().getVersion().getVersion()), "empty schema should be at V8");
 
         try (Connection connection = DriverManager.getConnection(url, user, password)) {
             require(oneInt(connection, "SELECT COUNT(*) FROM jdbc_driver WHERE builtin = TRUE") == 3, "builtin drivers");
@@ -75,6 +75,8 @@ public class MySqlMigrationVerifier {
                 "SELECT COUNT(*) FROM admin_settings_state WHERE id = 1 AND version = 0") == 1,
                 "settings state seed");
             requireV5Indexes(connection);
+            require(oneInt(connection, "SELECT COUNT(*) FROM api_token") == 0, "empty api_token");
+            requireV8TokenIndexes(connection);
             require(oneInt(connection, "SELECT COUNT(*) FROM data_source_grant") == 0,
                 "empty data_source_grant");
             require(oneInt(connection, "SELECT COUNT(*) FROM data_source_grant_current") == 0,
@@ -137,12 +139,13 @@ public class MySqlMigrationVerifier {
             require(oneInt(connection, "SELECT COUNT(*) FROM api_token") == tokensBeforeV6, "V6 preserves tokens");
             require(oneInt(connection, "SELECT COUNT(*) FROM api_token_archive") == 0, "V6 does not auto-delete tokens");
             int tokensBeforeV7 = oneInt(connection, "SELECT COUNT(*) FROM api_token");
-            Flyway latest = Flyway.configure()
+            Flyway v7 = Flyway.configure()
                 .dataSource(url, user, password)
                 .locations(MIGRATIONS)
+                .target("7")
                 .load();
-            MigrateResult latestResult = latest.migrate();
-            require(latestResult.migrationsExecuted == 1, "V6 to V7 should execute one migration");
+            MigrateResult v7Result = v7.migrate();
+            require(v7Result.migrationsExecuted == 1, "V6 to V7 should execute one migration");
             require(oneInt(connection, "SELECT COUNT(*) FROM api_token") == tokensBeforeV7,
                 "V7 preserves tokens");
             require(oneInt(connection, "SELECT COUNT(*) FROM data_source_grant") == 0,
@@ -154,6 +157,21 @@ public class MySqlMigrationVerifier {
                 "V7 data source tableInfo default");
             System.out.println("V5_to_V6=PASS token_rows_preserved=true archive_rows=0");
             System.out.println("V6_to_V7=PASS data_source_capabilities_backfilled=true grants_seeded=0");
+            int tokensBeforeV8 = oneInt(connection, "SELECT COUNT(*) FROM api_token");
+            Flyway v8 = Flyway.configure()
+                .dataSource(url, user, password)
+                .locations(MIGRATIONS)
+                .load();
+            MigrateResult v8Result = v8.migrate();
+            require(v8Result.migrationsExecuted == 1, "V7 to V8 should execute one migration");
+            require(oneInt(connection, "SELECT COUNT(*) FROM api_token") == tokensBeforeV8,
+                "V8 preserves legacy tokens");
+            require(oneInt(connection, "SELECT COUNT(*) FROM api_token WHERE owner_type = 'ADMIN' "
+                + "AND owner_user_id IS NULL AND grant_id IS NULL AND grant_version IS NULL "
+                + "AND allow_table_info = FALSE") == tokensBeforeV8,
+                "V8 legacy token ownership backfill");
+            requireV8TokenIndexes(connection);
+            System.out.println("V7_to_V8=PASS legacy_tokens_backfilled_as_admin=true grants_seeded=0");
             require(oneInt(connection,
                 "SELECT COUNT(*) FROM admin_settings_state WHERE id = 1 AND version = 0") == 1,
                 "upgrade settings state seed");
@@ -229,11 +247,12 @@ public class MySqlMigrationVerifier {
             }
             require(tokenFkRejected, "api_token.data_source_id FK must reject missing data source");
 
-            MigrateResult repeat = latest.migrate();
+            MigrateResult repeat = v8.migrate();
             require(repeat.migrationsExecuted == 0, "repeated upgrade migration should be a no-op");
-            require("7".equals(latest.info().current().getVersion().getVersion()), "upgrade schema should be at V7");
+            require("8".equals(v8.info().current().getVersion().getVersion()), "upgrade schema should be at V8");
             System.out.println("upgrade_schema migrations=" + v1Result.migrationsExecuted + "+"
-                + (beforeV6.migrationsExecuted + v6.migrationsExecuted + latestResult.migrationsExecuted)
+                + (beforeV6.migrationsExecuted + v6.migrationsExecuted + v7Result.migrationsExecuted
+                    + v8Result.migrationsExecuted)
                 + " repeated_migrations=" + repeat.migrationsExecuted
                 + " password_preserved=true");
         }
@@ -247,6 +266,19 @@ public class MySqlMigrationVerifier {
             "idx_audit_actor_created",
             "idx_audit_result_created",
             "idx_cleanup_run_started_at"
+        };
+        for (String index : indexes) {
+            require(oneInt(connection,
+                "SELECT COUNT(*) FROM information_schema.statistics "
+                    + "WHERE table_schema = DATABASE() AND index_name = '" + index + "'") > 0,
+                "missing index " + index);
+        }
+    }
+
+    private static void requireV8TokenIndexes(Connection connection) throws SQLException {
+        String[] indexes = {
+            "idx_api_token_owner_user",
+            "idx_api_token_grant_revoked"
         };
         for (String index : indexes) {
             require(oneInt(connection,
