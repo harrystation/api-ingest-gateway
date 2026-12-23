@@ -14,10 +14,11 @@
  */
 import http from 'node:http'
 
-const BACKEND = 'http://127.0.0.1:3317'
-const PROXY_PORT = 3316
-const APP = 'http://127.0.0.1:3316'
-const EDGE_CDP = 'http://127.0.0.1:9222'
+const BACKEND = process.env.COOKIE_TEST_BACKEND || 'http://127.0.0.1:3317'
+const backendUrl = new URL(BACKEND)
+const PROXY_PORT = Number(process.env.COOKIE_TEST_PROXY_PORT || 3316)
+const APP = `http://127.0.0.1:${PROXY_PORT}`
+const EDGE_CDP = process.env.COOKIE_TEST_EDGE_CDP || 'http://127.0.0.1:9222'
 
 const adminUsername = 'admin'
 const adminPassword = 'CookieE2E-Admin1!'
@@ -68,7 +69,10 @@ function armRefreshHold() {
 
 const proxy = http.createServer((request, response) => {
   const url = request.url || '/'
-  if (request.method === 'GET' && url === '/api/admin/jdbc-drivers' && fakeDrivers401) {
+  const pathname = new URL(url, APP).pathname
+  if (request.method === 'GET'
+      && ['/api/admin/jdbc-drivers', '/api/admin/jdbc-drivers/page'].includes(pathname)
+      && fakeDrivers401) {
     fakeDrivers401 = false
     events.push('fake-401-drivers')
     response.writeHead(401, { 'Content-Type': 'application/json' })
@@ -87,8 +91,8 @@ const proxy = http.createServer((request, response) => {
 
   const upstream = http.request(
     {
-      hostname: '127.0.0.1',
-      port: 3317,
+      hostname: backendUrl.hostname,
+      port: backendUrl.port || 80,
       path: url,
       method: request.method,
       headers: request.headers,

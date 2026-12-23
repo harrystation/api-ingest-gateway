@@ -1,0 +1,30 @@
+{
+  "dataSourceId": "1",
+  "tokenId": "1",
+  "metricsAtReady": {
+    "queueSize": 1,
+    "globalActive": 1,
+    "sourceActive": {
+      "1": 1
+    }
+  },
+  "inflight": {
+    "status": 200,
+    "latencyMs": 2595,
+    "code": "OK",
+    "traceId": "80e2032a-a618-48ae-aaf9-383ff0d400f1"
+  },
+  "queued": {
+    "status": 503,
+    "latencyMs": 679,
+    "code": "SERVICE_DRAINING",
+    "traceId": "9893fb88-2800-42a7-9e88-059a70fede12"
+  },
+  "newDuringDrain": {
+    "status": 503,
+    "latencyMs": 548,
+    "code": "SERVICE_DRAINING",
+    "traceId": "3dbe8397-407c-461f-aa55-d9ceda92f954"
+  },
+  "finishedAt": "2026-12-22T10:53:16.530Z"
+}

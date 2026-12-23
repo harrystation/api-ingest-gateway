@@ -146,12 +146,6 @@ public class UserService {
     }
 
     private static String requirePassword(String password) {
-        if (password == null || password.length() < 8 || password.length() > 128) {
-            throw new ApiException(
-                HttpStatus.BAD_REQUEST,
-                "VALIDATION_ERROR",
-                "密码长度需为 8-128 个字符");
-        }
-        return password;
+        return PasswordPolicy.requireValid(password);
     }
 }

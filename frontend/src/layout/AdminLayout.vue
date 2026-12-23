@@ -1,7 +1,7 @@
 <template>
   <el-container class="layout">
     <el-aside width="220px" class="aside">
-      <div class="logo">AI 写入网关</div>
+      <div class="logo">API 数据网关</div>
       <el-menu
         :default-active="route.path"
         router

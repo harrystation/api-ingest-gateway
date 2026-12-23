@@ -1,7 +1,7 @@
 <template>
   <div class="login-page">
     <el-card class="login-card" shadow="always">
-      <div class="brand">AI 写入网关</div>
+      <div class="brand">API 数据网关</div>
       <div class="subtitle">注册账号</div>
       <el-alert
         v-if="!loadingConfig && !registrationEnabled"
@@ -21,7 +21,7 @@
             type="password"
             show-password
             autocomplete="new-password"
-            placeholder="至少 8 个字符"
+            placeholder="至少8个字符，UTF-8不超过72字节"
           />
         </el-form-item>
         <el-form-item label="确认密码">
@@ -65,8 +65,8 @@ async function submit() {
     ElMessage.warning('请输入用户名')
     return
   }
-  if (!form.password || form.password.length < 8) {
-    ElMessage.warning('密码至少 8 个字符')
+  if (!form.password || form.password.length < 8 || new TextEncoder().encode(form.password).length > 72) {
+    ElMessage.warning('密码至少8个字符，UTF-8不超过72字节')
     return
   }
   if (form.password !== form.confirm) {

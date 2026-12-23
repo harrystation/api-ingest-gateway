@@ -116,7 +116,7 @@ try {
         Start-Sleep -Milliseconds 800
     }
     foreach ($name in $names) {
-        [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process')
+        if ($null -eq $saved[$name]) { Remove-Item -LiteralPath ("Env:" + $name) -ErrorAction SilentlyContinue } else { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
     }
     Remove-Item -LiteralPath "$targetFile.mv.db", "$targetFile.trace.db" -ErrorAction SilentlyContinue
 }

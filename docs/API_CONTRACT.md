@@ -353,3 +353,8 @@ DELETE 的 `operation` 为 `DELETE`。写操作为 0 行受影响时仍为成功
 - 契约不是只做 YAML 解析：`Step8ContractTests` 通过真实 HTTP 栈核对 Cookie 属性、CSRF/Origin 拒绝、401/403 错误体、管理分页 envelope、旧数组接口、设置快照/版本/待重启语义、runtime 主路径与别名、分页上限；`DataSchedulingHttpTests` 等既有测试核对 429 与 `Retry-After`；真实 MySQL 的 `MySqlStep8IT` 核对管理登录/改密/刷新/退出、注册开关与 USER 权限、驱动上传、数据源测试、表列元数据、Token 创建/轮换/撤销、CRUD、跨表/跨 schema、InnoDB/MyISAM、旧 `/api/insert` 数值 code 与约束错误 400/409 以及调用日志。
 - 旧 `/api/insert` 的数值错误码和 HTTP 400 约束错误保持兼容；新 `/api/v1/data` 的约束冲突为 409，不能把两套错误语义混用。
 - OpenAPI 的 Cookie/CSRF/Retry-After 与真实接口一致性以自动化测试和浏览器验收为准；详细证据、命令、退出码和未验证项见 [docs/STEP8_ACCEPTANCE.md](STEP8_ACCEPTANCE.md)。
+
+
+### 最终验收补充：密码边界
+
+注册、创建用户、重置与自行改密：密码至少8个字符，UTF-8编码不超过72字节；超过限制返回400 VALIDATION_ERROR，不截断密码。超长登录凭据返回401。默认管理员只在新元数据库初始化，已有密码保持原值。

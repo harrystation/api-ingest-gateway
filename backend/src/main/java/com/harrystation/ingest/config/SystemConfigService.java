@@ -74,6 +74,28 @@ public class SystemConfigService {
         return Boolean.parseBoolean(value.trim());
     }
 
+    /** Serialize complete validation and persistence, not only the UPDATE statements. */
+    public void withSettingsVersion(long expected, Runnable action) {
+        transactionTemplate.executeWithoutResult(status -> {
+            if (repository.lockSettingsVersion() != expected) {
+                throw new ApiException(HttpStatus.CONFLICT, "VERSION_CONFLICT",
+                    "设置已被其他操作修改，请刷新后重试");
+            }
+            // Reload committed values under the shared settings lock.
+            invalidateCache();
+            action.run();
+        });
+    }
+
+    private void invalidateAfterCommit() {
+        if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
+            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                new org.springframework.transaction.support.TransactionSynchronization() {
+                    @Override public void afterCommit() { invalidateCache(); }
+                });
+        } else { invalidateCache(); }
+    }
+
     public List<SystemConfigRow> list() {
         return repository.findAll();
     }
@@ -174,7 +196,7 @@ public class SystemConfigService {
                 inTransaction.run();
             }
         });
-        invalidateCache();
+        invalidateAfterCommit();
         List<SystemConfigRow> result = new ArrayList<>();
         for (String key : normalized.keySet()) {
             SystemConfigRow row = repository.find(key);

@@ -67,7 +67,7 @@ try {
         & $java -cp $classpath com.harrystation.ingest.tools.MySqlSchemaAdmin drop $schema | Out-Null
     }
     foreach ($name in $names) {
-        [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process')
+        if ($null -eq $saved[$name]) { Remove-Item -LiteralPath ("Env:" + $name) -ErrorAction SilentlyContinue } else { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
     }
     if (Test-Path -LiteralPath $tempStorage) {
         Remove-Item -LiteralPath $tempStorage -Recurse -Force -ErrorAction SilentlyContinue

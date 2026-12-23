@@ -73,7 +73,7 @@
           <el-input v-model="createForm.username" maxlength="64" />
         </el-form-item>
         <el-form-item label="初始密码" required>
-          <el-input v-model="createForm.password" type="password" show-password maxlength="128" />
+          <el-input v-model="createForm.password" type="password" show-password maxlength="72" placeholder="至少8个字符，UTF-8不超过72字节" />
           <div class="field-hint">至少 8 位；用户首次登录后需要修改。</div>
         </el-form-item>
         <el-form-item label="角色">
@@ -119,7 +119,7 @@
           <el-input :model-value="resetForm.username" disabled />
         </el-form-item>
         <el-form-item label="新密码" required>
-          <el-input v-model="resetForm.newPassword" type="password" show-password maxlength="128" />
+          <el-input v-model="resetForm.newPassword" type="password" show-password maxlength="72" placeholder="至少8个字符，UTF-8不超过72字节" />
           <div class="field-hint">至少 8 位；重置后旧会话失效。</div>
         </el-form-item>
       </el-form>

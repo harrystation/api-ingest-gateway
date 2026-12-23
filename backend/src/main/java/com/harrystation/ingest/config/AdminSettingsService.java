@@ -88,7 +88,15 @@ public class AdminSettingsService {
         return snapshot();
     }
 
-    public SettingsSnapshot update(
+    public SettingsSnapshot update(List<Change> changes, String updatedBy, long expectedSettingsVersion) {
+        configService.withSettingsVersion(expectedSettingsVersion,
+            () -> updateLocked(changes, updatedBy, expectedSettingsVersion));
+        // Publish scheduling effects only after the DB commit/cache invalidation.
+        executionPool.refreshConfiguration();
+        return snapshot();
+    }
+
+    private void updateLocked(
         List<Change> changes,
         String updatedBy,
         long expectedSettingsVersion
@@ -157,11 +165,7 @@ public class AdminSettingsService {
             updatedBy,
             expectedSettingsVersion,
             () -> auditService.recordSuccess("SETTINGS_UPDATE", "settings", null, "keys=" + keySummary));
-        if (!runtimeChanges.isEmpty()) {
-            executionPool.refreshConfiguration();
-        }
         log.info("Admin settings updated: keys={}, updatedBy={}", seen, updatedBy);
-        return snapshot();
     }
 
     private SettingsSnapshot snapshot() {

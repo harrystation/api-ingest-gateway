@@ -1,6 +1,6 @@
 openapi: 3.0.3
 info:
-  title: AI Ingest Gateway API
+  title: API Data Gateway API
   version: 0.8.0
   license:
     name: Internal proprietary use only
@@ -2355,7 +2355,8 @@ components:
         password:
           type: string
           minLength: 8
-          maxLength: 128
+          maxLength: 72
+          description: At least 8 characters; UTF-8 encoded length must not exceed 72 bytes.
 
     ChangePasswordRequest:
       type: object
@@ -2366,7 +2367,8 @@ components:
         newPassword:
           type: string
           minLength: 8
-          maxLength: 128
+          maxLength: 72
+          description: At least 8 characters; UTF-8 encoded length must not exceed 72 bytes.
 
     AuthResponse:
       type: object
@@ -2409,7 +2411,8 @@ components:
         password:
           type: string
           minLength: 8
-          maxLength: 128
+          maxLength: 72
+          description: At least 8 characters; UTF-8 encoded length must not exceed 72 bytes.
         role:
           type: string
           enum: [ADMIN, USER]
@@ -2432,7 +2435,8 @@ components:
         newPassword:
           type: string
           minLength: 8
-          maxLength: 128
+          maxLength: 72
+          description: At least 8 characters; UTF-8 encoded length must not exceed 72 bytes.
 
     DataOperation:
       type: string

@@ -452,7 +452,7 @@ class Step7ManagementTests {
         }
     }
 
-    @Test
+    @org.junit.jupiter.api.RepeatedTest(20)
     void concurrentSettingsUpdatesCannotCommitInvalidCombination() throws Exception {
         AuthTestSupport.Session admin = admin();
         int originalQueue = configService.getInt(ConfigKeys.DATA_EXECUTION_QUEUE_TIMEOUT_SECONDS, 30);

@@ -41,6 +41,7 @@ $jmxLog = Join-Path $resultDir 'jmx.log'
 $lockOut = Join-Path $resultDir 'lock.out.log'
 $lockErr = Join-Path $resultDir 'lock.err.log'
 $nodeResult = Join-Path $resultDir 'shutdown-result.json'
+$lockStop = Join-Path $resultDir 'lock.stop'
 $storageRoot = Join-Path $resultDir 'storage'
 
 $saved = @{}
@@ -57,6 +58,16 @@ $app = $null
 $lockHelper = $null
 $nodeProcess = $null
 $jmxProcess = $null
+
+function Stop-LockHelper {
+    if ($lockHelper -and -not $lockHelper.HasExited) {
+        Set-Content -LiteralPath $lockStop -Value 'stop' -NoNewline
+        if (-not $lockHelper.WaitForExit(10000)) {
+            Stop-Process -Id $lockHelper.Id -Force -ErrorAction SilentlyContinue
+            throw 'Lock helper failed to release gracefully; verify owned test schema cleanup'
+        }
+    }
+}
 
 function Wait-Ready {
     for ($i = 0; $i -lt 120; $i++) {
@@ -98,9 +109,12 @@ try {
         "-Dcom.sun.management.jmxremote.port=$JmxPort",
         '-Dcom.sun.management.jmxremote.authenticate=false',
         '-Dcom.sun.management.jmxremote.ssl=false',
-        '-Dcom.sun.management.jmxremote.local.only=false',
+        '-Dcom.sun.management.jmxremote.local.only=true',
+        '-Dcom.sun.management.jmxremote.host=127.0.0.1',
+        '-Djava.rmi.server.hostname=127.0.0.1',
         '-jar', $jar,
         "--server.port=$AppPort",
+        '--server.address=127.0.0.1',
         '--spring.application.admin.enabled=true',
         "--spring.datasource.url=$h2",
         '--spring.datasource.username=sa',
@@ -117,7 +131,7 @@ try {
     $startedAt = Get-Date
 
     $lockArgs = @('-cp', $classpath, 'com.harrystation.ingest.tools.Step8PerfTarget',
-        'hold-lock', $targetSchema, '300')
+        'hold-lock', $targetSchema, '300', $lockStop)
     $lockHelper = Start-Process -FilePath $java -ArgumentList $lockArgs -WorkingDirectory $backend `
         -RedirectStandardOutput $lockOut -RedirectStandardError $lockErr -PassThru -WindowStyle Hidden
     Start-Sleep -Seconds 2
@@ -145,9 +159,7 @@ try {
     # Release the target row lock after the drain has started so the in-flight
     # request can finish within the configured data-plane budget.
     Start-Sleep -Seconds 2
-    if ($lockHelper -and -not $lockHelper.HasExited) {
-        Stop-Process -Id $lockHelper.Id -Force -ErrorAction SilentlyContinue
-    }
+    Stop-LockHelper
 
     if (-not $nodeProcess.WaitForExit(90000)) {
         throw 'Shutdown client did not finish'
@@ -172,12 +184,15 @@ try {
 } finally {
     if ($nodeProcess -and -not $nodeProcess.HasExited) { Stop-Process -Id $nodeProcess.Id -Force -ErrorAction SilentlyContinue }
     if ($jmxProcess -and -not $jmxProcess.HasExited) { Stop-Process -Id $jmxProcess.Id -Force -ErrorAction SilentlyContinue }
-    if ($lockHelper -and -not $lockHelper.HasExited) { Stop-Process -Id $lockHelper.Id -Force -ErrorAction SilentlyContinue }
+    Stop-LockHelper
     if ($app -and -not $app.HasExited) { Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue }
     if ($targetSchema -and $targetSchema.StartsWith('gateway_step8_shutdown_target_') -and $classpath) {
         & $java -cp $classpath com.harrystation.ingest.tools.MySqlSchemaAdmin drop $targetSchema | Out-Null
     }
-    foreach ($name in $names) { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
+    foreach ($name in $names) { if ($null -eq $saved[$name]) { Remove-Item -LiteralPath ("Env:" + $name) -ErrorAction SilentlyContinue } else { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') } }
+    $resolvedDelete = [IO.Path]::GetFullPath($storageRoot)
+    $allowedDeleteRoot = [IO.Path]::GetFullPath($repoRoot).TrimEnd([char[]]'\/') + [IO.Path]::DirectorySeparatorChar
+    if (-not $resolvedDelete.StartsWith($allowedDeleteRoot,[StringComparison]::OrdinalIgnoreCase)) { throw 'Refusing cleanup outside verification workspace' }
     Remove-Item -LiteralPath $storageRoot -Recurse -Force -ErrorAction SilentlyContinue
     Pop-Location
 }

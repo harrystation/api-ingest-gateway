@@ -1,0 +1,3 @@
+Total = 85                                                   11912   7247488   7056699
+ChunkSz: Total size of all allocated metaspace chunks
+BlockSz: Total size of all allocated metaspace blocks (each chunk has several blocks)

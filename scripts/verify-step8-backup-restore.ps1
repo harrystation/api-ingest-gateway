@@ -491,6 +491,7 @@ try {
     "meta_backup_tables=$($backupTables.Count) meta_backup_rows=$(Get-RowTotal $backupTables) backup_matches_meta=true flyway_schema_history_in_backup=true"
 
     if (Test-Path -LiteralPath $backupStorage) {
+        if (-not [IO.Path]::GetFullPath($backupStorage).StartsWith([IO.Path]::GetFullPath($workRoot).TrimEnd([char[]]'\/') + [IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)) { throw 'Unsafe backup cleanup path' }
         Remove-Item -LiteralPath $backupStorage -Recurse -Force
     }
     Copy-Item -LiteralPath $sourceStorage -Destination $backupStorage -Recurse -Force
@@ -513,6 +514,7 @@ try {
 
     Invoke-Step8Tool restore $backupSchema $restoreSchema | Out-Null
     if (Test-Path -LiteralPath $restoreStorage) {
+        if (-not [IO.Path]::GetFullPath($restoreStorage).StartsWith([IO.Path]::GetFullPath($workRoot).TrimEnd([char[]]'\/') + [IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)) { throw 'Unsafe backup cleanup path' }
         Remove-Item -LiteralPath $restoreStorage -Recurse -Force
     }
     Copy-Item -LiteralPath $backupStorage -Destination $restoreStorage -Recurse -Force
@@ -631,7 +633,7 @@ try {
         "schemas_dropped=true remaining=0"
     }
     foreach ($name in $envNames) {
-        [Environment]::SetEnvironmentVariable($name, $savedEnv[$name], 'Process')
+        if ($null -eq $savedEnv[$name]) { Remove-Item -LiteralPath ("Env:" + $name) -ErrorAction SilentlyContinue } else { [Environment]::SetEnvironmentVariable($name, $savedEnv[$name], 'Process') }
     }
     Pop-Location
 }

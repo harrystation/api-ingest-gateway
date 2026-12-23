@@ -1,0 +1,394 @@
+[
+  {
+    "suite": "com.harrystation.ingest.AccountBoundaryTests",
+    "tests": 5,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 7.562
+  },
+  {
+    "suite": "com.harrystation.ingest.AiIngestGatewayApplicationTests",
+    "tests": 1,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.962
+  },
+  {
+    "suite": "com.harrystation.ingest.ApiContractDtoTests",
+    "tests": 13,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.125
+  },
+  {
+    "suite": "com.harrystation.ingest.auth.AuthApiTests",
+    "tests": 7,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 2.862
+  },
+  {
+    "suite": "com.harrystation.ingest.auth.AuthCookiesTests",
+    "tests": 1,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.016
+  },
+  {
+    "suite": "com.harrystation.ingest.auth.AuthLoginLockoutTests",
+    "tests": 4,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 1.505
+  },
+  {
+    "suite": "com.harrystation.ingest.auth.AuthRefreshRaceTests",
+    "tests": 7,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 23.519
+  },
+  {
+    "suite": "com.harrystation.ingest.auth.FirstLoginBootstrapTests",
+    "tests": 1,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 1.848
+  },
+  {
+    "suite": "com.harrystation.ingest.auth.LastAdminConcurrencyTests",
+    "tests": 2,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.905
+  },
+  {
+    "suite": "com.harrystation.ingest.auth.LegacyUserMigrationTests",
+    "tests": 1,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.281
+  },
+  {
+    "suite": "com.harrystation.ingest.auth.MySqlLastAdminIT",
+    "tests": 2,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 22.369
+  },
+  {
+    "suite": "com.harrystation.ingest.cleanup.RetentionCleanupServiceTests",
+    "tests": 5,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.567
+  },
+  {
+    "suite": "com.harrystation.ingest.config.SystemConfigCacheRaceTests",
+    "tests": 1,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.094
+  },
+  {
+    "suite": "com.harrystation.ingest.data.BoundedJsonTests",
+    "tests": 4,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.017
+  },
+  {
+    "suite": "com.harrystation.ingest.data.DataApiTests",
+    "tests": 9,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.403
+  },
+  {
+    "suite": "com.harrystation.ingest.data.DataBodyBudgetTests",
+    "tests": 3,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.044
+  },
+  {
+    "suite": "com.harrystation.ingest.data.DataCrudTests",
+    "tests": 18,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.775
+  },
+  {
+    "suite": "com.harrystation.ingest.data.DataExecutionPoolTests",
+    "tests": 16,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 4.926
+  },
+  {
+    "suite": "com.harrystation.ingest.data.DataIntakeAdmissionTests",
+    "tests": 2,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.004
+  },
+  {
+    "suite": "com.harrystation.ingest.data.DataIntakeReaderTests",
+    "tests": 7,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.119
+  },
+  {
+    "suite": "com.harrystation.ingest.data.DataPlaneLifecycleTests",
+    "tests": 2,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.179
+  },
+  {
+    "suite": "com.harrystation.ingest.data.DataQueueTests",
+    "tests": 18,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 4.383
+  },
+  {
+    "suite": "com.harrystation.ingest.data.DataRuntimeServiceTests",
+    "tests": 7,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.801
+  },
+  {
+    "suite": "com.harrystation.ingest.data.DataSchedulingHttpTests",
+    "tests": 1,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.606
+  },
+  {
+    "suite": "com.harrystation.ingest.data.DataWriteTransactionTests",
+    "tests": 4,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.157
+  },
+  {
+    "suite": "com.harrystation.ingest.data.InsertSqlWriterTests",
+    "tests": 2,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.09
+  },
+  {
+    "suite": "com.harrystation.ingest.data.MySqlConcurrencyIT",
+    "tests": 1,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 11.029
+  },
+  {
+    "suite": "com.harrystation.ingest.data.MySqlCrudIT",
+    "tests": 1,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 10.222
+  },
+  {
+    "suite": "com.harrystation.ingest.data.MySqlTableTransactionIT",
+    "tests": 1,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 1.399
+  },
+  {
+    "suite": "com.harrystation.ingest.data.QueuedRequestGuardTests",
+    "tests": 3,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.009
+  },
+  {
+    "suite": "com.harrystation.ingest.data.SelectSqlExecutorTests",
+    "tests": 1,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.175
+  },
+  {
+    "suite": "com.harrystation.ingest.data.TableTransactionSupportTests",
+    "tests": 3,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.012
+  },
+  {
+    "suite": "com.harrystation.ingest.datasource.DataSourceLifecycleRaceTests",
+    "tests": 5,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.698
+  },
+  {
+    "suite": "com.harrystation.ingest.DataSourceAutoCommitTests",
+    "tests": 1,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.008
+  },
+  {
+    "suite": "com.harrystation.ingest.driver.DriverRegistrationCleanupTests",
+    "tests": 1,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.071
+  },
+  {
+    "suite": "com.harrystation.ingest.DriverAndDataSourceApiTests",
+    "tests": 7,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 1.917
+  },
+  {
+    "suite": "com.harrystation.ingest.LegacyIngestExceptionHandlerTests",
+    "tests": 1,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.001
+  },
+  {
+    "suite": "com.harrystation.ingest.LegacyInsertBaselineTests",
+    "tests": 5,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.078
+  },
+  {
+    "suite": "com.harrystation.ingest.MetadataNetworkOutageIT",
+    "tests": 1,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 19.815
+  },
+  {
+    "suite": "com.harrystation.ingest.MultiAccountMysqlIT",
+    "tests": 4,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 55.875
+  },
+  {
+    "suite": "com.harrystation.ingest.MySqlStep7IT",
+    "tests": 3,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 22.556
+  },
+  {
+    "suite": "com.harrystation.ingest.MySqlStep8IT",
+    "tests": 9,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 44.742
+  },
+  {
+    "suite": "com.harrystation.ingest.Step7AuditRedactionTests",
+    "tests": 2,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.409
+  },
+  {
+    "suite": "com.harrystation.ingest.Step7AuditTransactionTests",
+    "tests": 1,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.637
+  },
+  {
+    "suite": "com.harrystation.ingest.Step7ManagementTests",
+    "tests": 32,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 32.601
+  },
+  {
+    "suite": "com.harrystation.ingest.Step8ContractTests",
+    "tests": 2,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.33
+  },
+  {
+    "suite": "com.harrystation.ingest.Step8FaultInjectionTests",
+    "tests": 3,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 1.685
+  },
+  {
+    "suite": "com.harrystation.ingest.token.ApiTokenApiTests",
+    "tests": 8,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.775
+  },
+  {
+    "suite": "com.harrystation.ingest.token.ApiTokenRotationAtomicityTests",
+    "tests": 1,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.4
+  }
+]

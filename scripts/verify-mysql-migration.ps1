@@ -20,6 +20,15 @@ if (-not $env:JAVA_HOME) {
 
 $java = Join-Path $env:JAVA_HOME 'bin\java.exe'
 $mvnw = Join-Path $backend 'mvnw.cmd'
+$savedEnv = @{}
+$envNames = @(
+    'MYSQL_HOST', 'MYSQL_PORT', 'MYSQL_USER', 'MYSQL_PASSWORD',
+    'SPRING_DATASOURCE_URL', 'SPRING_DATASOURCE_USERNAME', 'SPRING_DATASOURCE_PASSWORD',
+    'SPRING_DATASOURCE_DRIVER_CLASS_NAME', 'SERVER_PORT', 'APP_ADMIN_PASSWORD'
+)
+foreach ($name in $envNames) {
+    $savedEnv[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+}
 $config = Get-Content -LiteralPath $ConfigPath -Raw | ConvertFrom-Json
 $env:MYSQL_HOST = [string]$config.host
 $env:MYSQL_PORT = [string]$config.port
@@ -57,7 +66,7 @@ function Start-TestApp([string]$Tag, [string]$Schema, [string]$AdminPassword, [s
     $env:SERVER_PORT = [string]$AppPort
     $env:APP_ADMIN_PASSWORD = $AdminPassword
     $process = Start-Process -FilePath $java `
-        -ArgumentList @('-jar', 'target\ai-ingest-gateway-0.0.1-SNAPSHOT.jar') `
+        -ArgumentList @('-jar', 'target\ai-ingest-gateway-0.0.1-SNAPSHOT.jar', '--server.address=127.0.0.1') `
         -WorkingDirectory $backend `
         -RedirectStandardOutput $out `
         -RedirectStandardError $err `
@@ -167,4 +176,11 @@ try {
         & $java -cp $classpath com.harrystation.ingest.tools.MySqlSchemaAdmin drop $schema | Out-Null
     }
     Pop-Location
+    foreach ($name in $envNames) {
+        if ($null -eq $savedEnv[$name]) {
+            Remove-Item -LiteralPath ("Env:" + $name) -ErrorAction SilentlyContinue
+        } else {
+            [Environment]::SetEnvironmentVariable($name, $savedEnv[$name], 'Process')
+        }
+    }
 }

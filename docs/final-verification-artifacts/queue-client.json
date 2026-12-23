@@ -1,0 +1,388 @@
+{
+  "label": "final-queue-verified",
+  "node": "v24.24.0",
+  "baseUrl": "http://127.0.0.1:3441",
+  "targetSchema": "gateway_step8_perf_target_be690d40b865",
+  "startedAt": "2026-12-22T11:06:36.476Z",
+  "endedAt": "2026-12-22T11:07:39.873Z",
+  "requestedDurationSeconds": 60,
+  "actualDurationSeconds": 63.397,
+  "adminLoginUser": "admin",
+  "setup": {
+    "adminUser": "admin",
+    "normalDataSourceId": "1",
+    "saturatedDataSourceId": "2",
+    "normalTokenId": "1",
+    "saturatedTokenId": "2",
+    "setupSeconds": 1.711
+  },
+  "workloads": {
+    "totalRequested": 18111,
+    "success": 107,
+    "expected429": 17998,
+    "otherErrors": 6,
+    "throughputPerSecond": 285.64894405627496,
+    "overallLatency": {
+      "count": 18111,
+      "minMs": 10.960800000000745,
+      "p50Ms": 20.199099999999817,
+      "p95Ms": 40.54990000000544,
+      "p99Ms": 106.62790000000678,
+      "maxMs": 11558.8197
+    },
+    "byWorkload": {
+      "saturated_source_update": {
+        "requested": 13452,
+        "success": 0,
+        "expected429": 13446,
+        "otherErrors": 6,
+        "statusCounts": {
+          "429": 13446,
+          "504": 6
+        },
+        "allLatency": {
+          "count": 13452,
+          "minMs": 10.97309999999925,
+          "p50Ms": 20.05510000000004,
+          "p95Ms": 39.15989999999874,
+          "p99Ms": 99.12720000000263,
+          "maxMs": 11558.8197
+        },
+        "successLatency": {
+          "count": 0,
+          "minMs": null,
+          "p50Ms": null,
+          "p95Ms": null,
+          "p99Ms": null,
+          "maxMs": null
+        },
+        "errorSamples": [
+          {
+            "status": 429,
+            "latencyMs": 126,
+            "error": null
+          },
+          {
+            "status": 429,
+            "latencyMs": 127,
+            "error": null
+          },
+          {
+            "status": 429,
+            "latencyMs": 128,
+            "error": null
+          },
+          {
+            "status": 429,
+            "latencyMs": 129,
+            "error": null
+          },
+          {
+            "status": 429,
+            "latencyMs": 139,
+            "error": null
+          }
+        ]
+      },
+      "management_runtime": {
+        "requested": 57,
+        "success": 57,
+        "expected429": 0,
+        "otherErrors": 0,
+        "statusCounts": {
+          "200": 57
+        },
+        "allLatency": {
+          "count": 57,
+          "minMs": 36.88060000000041,
+          "p50Ms": 54.35349999999744,
+          "p95Ms": 90.05859999999666,
+          "p99Ms": 170.83780000000002,
+          "maxMs": 170.83780000000002
+        },
+        "successLatency": {
+          "count": 57,
+          "minMs": 36.88060000000041,
+          "p50Ms": 54.35349999999744,
+          "p95Ms": 90.05859999999666,
+          "p99Ms": 170.83780000000002,
+          "maxMs": 170.83780000000002
+        },
+        "errorSamples": []
+      },
+      "insert_single": {
+        "requested": 1180,
+        "success": 11,
+        "expected429": 1169,
+        "otherErrors": 0,
+        "statusCounts": {
+          "200": 11,
+          "429": 1169
+        },
+        "allLatency": {
+          "count": 1180,
+          "minMs": 11.515400000003865,
+          "p50Ms": 20.873399999996764,
+          "p95Ms": 40.58680000000095,
+          "p99Ms": 118.3739999999998,
+          "maxMs": 843.3182999999995
+        },
+        "successLatency": {
+          "count": 11,
+          "minMs": 354.4343000000008,
+          "p50Ms": 450.5385000000024,
+          "p95Ms": 843.3182999999995,
+          "p99Ms": 843.3182999999995,
+          "maxMs": 843.3182999999995
+        },
+        "errorSamples": [
+          {
+            "status": 429,
+            "latencyMs": 16,
+            "error": null
+          },
+          {
+            "status": 429,
+            "latencyMs": 17,
+            "error": null
+          },
+          {
+            "status": 429,
+            "latencyMs": 27,
+            "error": null
+          },
+          {
+            "status": 429,
+            "latencyMs": 28,
+            "error": null
+          },
+          {
+            "status": 429,
+            "latencyMs": 27,
+            "error": null
+          }
+        ]
+      },
+      "delete_selective": {
+        "requested": 1063,
+        "success": 16,
+        "expected429": 1047,
+        "otherErrors": 0,
+        "statusCounts": {
+          "200": 16,
+          "429": 1047
+        },
+        "allLatency": {
+          "count": 1063,
+          "minMs": 12.06590000000142,
+          "p50Ms": 20.25040000000081,
+          "p95Ms": 42.17859999999928,
+          "p99Ms": 428.8855000000003,
+          "maxMs": 1596.3747999999978
+        },
+        "successLatency": {
+          "count": 16,
+          "minMs": 342.46680000000197,
+          "p50Ms": 539.6004000000003,
+          "p95Ms": 1596.3747999999978,
+          "p99Ms": 1596.3747999999978,
+          "maxMs": 1596.3747999999978
+        },
+        "errorSamples": [
+          {
+            "status": 429,
+            "latencyMs": 17,
+            "error": null
+          },
+          {
+            "status": 429,
+            "latencyMs": 17,
+            "error": null
+          },
+          {
+            "status": 429,
+            "latencyMs": 22,
+            "error": null
+          },
+          {
+            "status": 429,
+            "latencyMs": 30,
+            "error": null
+          },
+          {
+            "status": 429,
+            "latencyMs": 18,
+            "error": null
+          }
+        ]
+      },
+      "update_selective": {
+        "requested": 1180,
+        "success": 10,
+        "expected429": 1170,
+        "otherErrors": 0,
+        "statusCounts": {
+          "200": 10,
+          "429": 1170
+        },
+        "allLatency": {
+          "count": 1180,
+          "minMs": 10.960800000000745,
+          "p50Ms": 20.35719999999992,
+          "p95Ms": 40.15860000000248,
+          "p99Ms": 94.77810000000318,
+          "maxMs": 1199.9735999999975
+        },
+        "successLatency": {
+          "count": 10,
+          "minMs": 394.8231999999989,
+          "p50Ms": 533.3666000000012,
+          "p95Ms": 1199.9735999999975,
+          "p99Ms": 1199.9735999999975,
+          "maxMs": 1199.9735999999975
+        },
+        "errorSamples": [
+          {
+            "status": 429,
+            "latencyMs": 17,
+            "error": null
+          },
+          {
+            "status": 429,
+            "latencyMs": 24,
+            "error": null
+          },
+          {
+            "status": 429,
+            "latencyMs": 19,
+            "error": null
+          },
+          {
+            "status": 429,
+            "latencyMs": 27,
+            "error": null
+          },
+          {
+            "status": 429,
+            "latencyMs": 25,
+            "error": null
+          }
+        ]
+      },
+      "select_100": {
+        "requested": 1179,
+        "success": 13,
+        "expected429": 1166,
+        "otherErrors": 0,
+        "statusCounts": {
+          "200": 13,
+          "429": 1166
+        },
+        "allLatency": {
+          "count": 1179,
+          "minMs": 11.997599999998783,
+          "p50Ms": 20.360899999999674,
+          "p95Ms": 42.46240000000398,
+          "p99Ms": 341.7726000000039,
+          "maxMs": 914.6707999999999
+        },
+        "successLatency": {
+          "count": 13,
+          "minMs": 330.8365999999987,
+          "p50Ms": 408.3171999999995,
+          "p95Ms": 914.6707999999999,
+          "p99Ms": 914.6707999999999,
+          "maxMs": 914.6707999999999
+        },
+        "errorSamples": [
+          {
+            "status": 429,
+            "latencyMs": 20,
+            "error": null
+          },
+          {
+            "status": 429,
+            "latencyMs": 19,
+            "error": null
+          },
+          {
+            "status": 429,
+            "latencyMs": 19,
+            "error": null
+          },
+          {
+            "status": 429,
+            "latencyMs": 18,
+            "error": null
+          },
+          {
+            "status": 429,
+            "latencyMs": 18,
+            "error": null
+          }
+        ]
+      }
+    },
+    "clientConcurrency": {
+      "normalInsert": 1,
+      "normalSelect": 1,
+      "normalUpdate": 1,
+      "normalDelete": 1,
+      "saturatedSource": 8,
+      "management": 1
+    }
+  },
+  "runtimeAfter": {
+    "draining": false,
+    "metrics": {
+      "intakeActive": 0,
+      "intakeMaxConcurrent": 20,
+      "intakeBytes": 0,
+      "intakeMemoryLimitBytes": 67108864,
+      "globalActive": 0,
+      "globalMaxConcurrency": 10,
+      "queueSize": 0,
+      "queueBytes": 0,
+      "queueCapacity": 2,
+      "queueMemoryLimitBytes": 67108864,
+      "retainedBodyBytes": 0,
+      "sourceActive": {
+        "1": 0,
+        "2": 0
+      },
+      "sourceLimits": {
+        "1": 5,
+        "2": 1
+      },
+      "executedCount": 56,
+      "queueWaitNanosTotal": 2979582300,
+      "executionNanosTotal": 90617357300,
+      "intakeBusyRejections": 0,
+      "intakeMemoryRejections": 0,
+      "payloadTooLargeRejections": 0,
+      "queueFullRejections": 17881,
+      "queueMemoryRejections": 0,
+      "queueTimeoutCount": 117,
+      "sourceQueueCancelCount": 0,
+      "shutdownQueueCancelCount": 0,
+      "executionTimeoutCount": 0,
+      "cancellationCount": 0,
+      "shutdownRemainingQueue": 0,
+      "shutdownRemainingActive": 0
+    },
+    "pendingRestart": {
+      "data.execution.max-concurrency": false,
+      "data.execution.queue-capacity": false,
+      "data.execution.queue-timeout-seconds": false,
+      "data.execution.queue-memory-mb": false,
+      "data.execution.retry-after-seconds": false,
+      "data.intake.max-concurrent": false,
+      "data.intake.memory-mb": false,
+      "data.max-json-bytes": false,
+      "data.statement-timeout-seconds": false,
+      "data.execution-budget-seconds": false,
+      "data.shutdown-drain-seconds": false,
+      "server.async-timeout-seconds": false
+    }
+  }
+}

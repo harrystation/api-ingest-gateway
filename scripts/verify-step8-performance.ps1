@@ -202,7 +202,9 @@ try {
     }
 
     $client = Get-Content -LiteralPath $clientResult -Raw | ConvertFrom-Json
-    & $java -cp $classpath com.harrystation.ingest.tools.Step8PerfTarget stats $metaSchema $client.startedAt $logStats
+    # PowerShell 7 may deserialize ISO dates as DateTime; never pass its locale-dependent ToString().
+    $sinceIso = ([datetimeoffset]$client.startedAt).UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", [Globalization.CultureInfo]::InvariantCulture)
+    & $java -cp $classpath com.harrystation.ingest.tools.Step8PerfTarget stats $metaSchema $sinceIso $logStats
     if ($LASTEXITCODE -ne 0) { throw 'Could not aggregate data call logs' }
 
     Stop-LockHelper
@@ -233,8 +235,11 @@ try {
         & $java -cp $classpath com.harrystation.ingest.tools.MySqlSchemaAdmin drop $targetSchema | Out-Null
     }
     foreach ($name in $names) {
-        [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process')
+        if ($null -eq $saved[$name]) { Remove-Item -LiteralPath ("Env:" + $name) -ErrorAction SilentlyContinue } else { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
     }
+    $resolvedDelete = [IO.Path]::GetFullPath($storageRoot)
+    $allowedDeleteRoot = [IO.Path]::GetFullPath($repoRoot).TrimEnd([char[]]'\/') + [IO.Path]::DirectorySeparatorChar
+    if (-not $resolvedDelete.StartsWith($allowedDeleteRoot,[StringComparison]::OrdinalIgnoreCase)) { throw 'Refusing cleanup outside verification workspace' }
     Remove-Item -LiteralPath $storageRoot -Recurse -Force -ErrorAction SilentlyContinue
     Pop-Location
 }

@@ -1,7 +1,7 @@
 <template>
   <div class="login-page">
     <el-card class="login-card" shadow="always">
-      <div class="brand">AI 写入网关</div>
+      <div class="brand">API 数据网关</div>
       <div class="subtitle">修改密码</div>
       <el-alert
         v-if="user?.mustChangePassword"
@@ -21,7 +21,7 @@
             type="password"
             show-password
             autocomplete="new-password"
-            placeholder="8-128 个字符"
+            placeholder="至少8个字符，UTF-8不超过72字节"
           />
         </el-form-item>
         <el-form-item label="确认新密码">
@@ -52,8 +52,8 @@ async function submit() {
     ElMessage.warning('请输入当前密码和新密码')
     return
   }
-  if (form.newPassword.length < 8) {
-    ElMessage.warning('新密码至少 8 个字符')
+  if (form.newPassword.length < 8 || new TextEncoder().encode(form.newPassword).length > 72) {
+    ElMessage.warning('新密码至少8个字符，UTF-8不超过72字节')
     return
   }
   if (form.newPassword !== form.confirm) {

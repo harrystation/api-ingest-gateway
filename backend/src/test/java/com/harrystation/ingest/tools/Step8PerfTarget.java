@@ -153,7 +153,7 @@ public final class Step8PerfTarget {
     }
 
     private static void stats(String schema, String sinceIso, String output) throws Exception {
-        Instant since = Instant.parse(sinceIso);
+        Instant since = parseSince(sinceIso);
         Map<String, Long> byStatus = new LinkedHashMap<>();
         Map<String, Map<String, Long>> byOperation = new LinkedHashMap<>();
         List<Long> queue = new ArrayList<>();
@@ -197,6 +197,18 @@ public final class Step8PerfTarget {
         }
         new ObjectMapper().writerWithDefaultPrettyPrinter().writeValue(path.toFile(), out);
         System.out.println("PERF_STATS=" + path.toAbsolutePath());
+    }
+
+    /** Compatibility with already-running older PowerShell harnesses (UTC DateTime string). */
+    static Instant parseSince(String value) {
+        try {
+            return Instant.parse(value);
+        } catch (java.time.format.DateTimeParseException ex) {
+            return java.time.LocalDateTime.parse(value,
+                java.time.format.DateTimeFormatter.ofPattern("M/d/uuuu H:mm:ss", java.util.Locale.ROOT)
+                    .withResolverStyle(java.time.format.ResolverStyle.STRICT))
+                .toInstant(java.time.ZoneOffset.UTC);
+        }
     }
 
     private static Map<String, Object> describe(List<Long> values) {

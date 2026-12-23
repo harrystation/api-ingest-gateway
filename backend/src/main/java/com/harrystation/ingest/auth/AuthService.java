@@ -110,7 +110,7 @@ public class AuthService {
 
     public LoginResult login(String rawUsername, String rawPassword, String clientIp) {
         String username = rawUsername == null ? "" : rawUsername.trim();
-        if (username.isEmpty() || rawPassword == null || rawPassword.isEmpty()) {
+        if (username.isEmpty() || rawPassword == null || rawPassword.isEmpty() || PasswordPolicy.exceedsByteLimit(rawPassword)) {
             throw invalidCredentials();
         }
         LoginFailureService.LockState lock = loginFailureService.check(username, clientIp);
@@ -274,7 +274,7 @@ public class AuthService {
         transactionTemplate.executeWithoutResult(status -> {
             UserRecord user = userRepository.findByIdForUpdate(userId)
                 .orElseThrow(AuthService::invalidCredentials);
-            if (oldPassword == null || !passwordEncoder.matches(oldPassword, user.passwordHash())) {
+            if (oldPassword == null || PasswordPolicy.exceedsByteLimit(oldPassword) || !passwordEncoder.matches(oldPassword, user.passwordHash())) {
                 throw invalidOldPassword();
             }
             validatePassword(newPassword);
@@ -318,12 +318,7 @@ public class AuthService {
     }
 
     private static void validatePassword(String password) {
-        if (password == null || password.length() < 8 || password.length() > 128) {
-            throw new ApiException(
-                HttpStatus.BAD_REQUEST,
-                "VALIDATION_ERROR",
-                "密码长度需为 8-128 个字符");
-        }
+        PasswordPolicy.requireValid(password);
     }
 
     private static int bounded(int value, int min, int max) {

@@ -1,7 +1,7 @@
 <template>
   <div class="login-page">
     <el-card class="login-card" shadow="always">
-      <div class="brand">AI 写入网关</div>
+      <div class="brand">API 数据网关</div>
       <div class="subtitle">账号登录</div>
       <el-form label-position="top" @submit.prevent>
         <el-form-item label="用户名">

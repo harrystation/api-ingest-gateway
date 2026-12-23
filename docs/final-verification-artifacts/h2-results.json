@@ -1,0 +1,1336 @@
+[
+  {
+    "suite": "com.harrystation.ingest.AccountBoundaryTests",
+    "tests": 5,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 7.463,
+    "cases": [
+      {
+        "name": "validByteBoundaryCanCreateAndLoginAndInvalidRoleCannot",
+        "seconds": 1.168
+      },
+      {
+        "name": "oversizedLoginAndOldPasswordDoNotBecomeServerErrors",
+        "seconds": 0.176
+      },
+      {
+        "name": "registrationEnforcesSamePasswordByteBoundary",
+        "seconds": 0.013
+      },
+      {
+        "name": "passwordByteLimitAlsoAppliesToMultibytePasswordAndReset",
+        "seconds": 0.153
+      },
+      {
+        "name": "oversizedAsciiPasswordIsRejectedAsValidationNotServerFailure",
+        "seconds": 0.153
+      }
+    ]
+  },
+  {
+    "suite": "com.harrystation.ingest.AiIngestGatewayApplicationTests",
+    "tests": 1,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.76,
+    "cases": [
+      {
+        "name": "contextLoads",
+        "seconds": 0.005
+      }
+    ]
+  },
+  {
+    "suite": "com.harrystation.ingest.ApiContractDtoTests",
+    "tests": 13,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.145,
+    "cases": [
+      {
+        "name": "parserRejectsNestedDuplicateJsonKey",
+        "seconds": 0.038
+      },
+      {
+        "name": "errorResponseOmitsNullFields",
+        "seconds": 0.008
+      },
+      {
+        "name": "parserLeavesSemanticValidationToTheValidator",
+        "seconds": 0.007
+      },
+      {
+        "name": "parserRejectsInvalidUtf8InsideStringValue",
+        "seconds": 0.006
+      },
+      {
+        "name": "parserRejectsEnumCaseMismatch",
+        "seconds": 0.006
+      },
+      {
+        "name": "parserRejectsUnknownWhereField",
+        "seconds": 0.01
+      },
+      {
+        "name": "validChineseTextIsPreserved",
+        "seconds": 0.004
+      },
+      {
+        "name": "whereOperatorsUseFrozenJsonNames",
+        "seconds": 0.004
+      },
+      {
+        "name": "parserRejectsFloatOrStringLimit",
+        "seconds": 0.014
+      },
+      {
+        "name": "insertRequestFollowsFrozenContract",
+        "seconds": 0.004
+      },
+      {
+        "name": "parserRejectsDuplicateJsonKey",
+        "seconds": 0.004
+      },
+      {
+        "name": "parserRejectsUnknownTopLevelField",
+        "seconds": 0.004
+      },
+      {
+        "name": "parserRejectsTrailingJson",
+        "seconds": 0.004
+      }
+    ]
+  },
+  {
+    "suite": "com.harrystation.ingest.auth.AuthApiTests",
+    "tests": 7,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 2.809,
+    "cases": [
+      {
+        "name": "refreshEnforcesCsrfOriginAndCookieAttributes",
+        "seconds": 0.214
+      },
+      {
+        "name": "passwordChangeInvalidatesAccessAndRefreshAndOldPassword",
+        "seconds": 0.486
+      },
+      {
+        "name": "logoutRevokesFamilyAndClearsCookies",
+        "seconds": 0.142
+      },
+      {
+        "name": "registrationSwitchRoleInjectionAndExistingLogin",
+        "seconds": 0.233
+      },
+      {
+        "name": "mustChangePasswordAllowsOnlyAccountEndpointsAndRefresh",
+        "seconds": 0.486
+      },
+      {
+        "name": "userRoleCannotAccessAdminApis",
+        "seconds": 0.151
+      },
+      {
+        "name": "adminResetAndDisableRevokeExistingSession",
+        "seconds": 0.485
+      }
+    ]
+  },
+  {
+    "suite": "com.harrystation.ingest.auth.AuthCookiesTests",
+    "tests": 1,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.002,
+    "cases": [
+      {
+        "name": "productionCookieAttributesAreSafe",
+        "seconds": 0.001
+      }
+    ]
+  },
+  {
+    "suite": "com.harrystation.ingest.auth.AuthLoginLockoutTests",
+    "tests": 4,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 1.5,
+    "cases": [
+      {
+        "name": "usernameLockoutAndClockRecovery",
+        "seconds": 0.304
+      },
+      {
+        "name": "verificationFailureCachesAreBounded",
+        "seconds": 0.014
+      },
+      {
+        "name": "successfulLoginClearsFailureCount",
+        "seconds": 0.527
+      },
+      {
+        "name": "ipFailureCounterAlsoLocksNewUsernames",
+        "seconds": 0.086
+      }
+    ]
+  },
+  {
+    "suite": "com.harrystation.ingest.auth.AuthRefreshRaceTests",
+    "tests": 7,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 3.058,
+    "cases": [
+      {
+        "name": "concurrentRefreshOfSameTokenHasAtMostOneSuccess",
+        "seconds": 0.4
+      },
+      {
+        "name": "accountDisableSerializesAgainstRefreshWithStaleTokenSnapshot",
+        "seconds": 0.182
+      },
+      {
+        "name": "replayOfConsumedTokenRevokesFamilyPersistently",
+        "seconds": 0.173
+      },
+      {
+        "name": "activeTokenInRevokedFamilyCannotIssueAnotherToken",
+        "seconds": 0.174
+      },
+      {
+        "name": "passwordChangeSerializesAgainstRefreshWithStaleTokenSnapshot",
+        "seconds": 0.483
+      },
+      {
+        "name": "failedNewTokenInsertRollsBackConsumption",
+        "seconds": 0.183
+      },
+      {
+        "name": "concurrentReplayAndNewTokenRefreshCannotLeaveValidToken",
+        "seconds": 0.16
+      }
+    ]
+  },
+  {
+    "suite": "com.harrystation.ingest.auth.FirstLoginBootstrapTests",
+    "tests": 1,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 1.714,
+    "cases": [
+      {
+        "name": "freshDatabaseAdminMustChangePasswordBeforeAdminApis",
+        "seconds": 0.499
+      }
+    ]
+  },
+  {
+    "suite": "com.harrystation.ingest.auth.LastAdminConcurrencyTests",
+    "tests": 2,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 1.008,
+    "cases": [
+      {
+        "name": "twoAdminsConcurrentlyDisablingEachOtherCannotLeaveZeroAdmins",
+        "seconds": 0.858
+      },
+      {
+        "name": "twoAdminsConcurrentlyDemotingThemselvesCannotLeaveZeroAdmins",
+        "seconds": 0.147
+      }
+    ]
+  },
+  {
+    "suite": "com.harrystation.ingest.auth.LegacyUserMigrationTests",
+    "tests": 1,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.352,
+    "cases": [
+      {
+        "name": "v2MigrationPreservesLegacyPasswordAndAddsSafeDefaults",
+        "seconds": 0.35
+      }
+    ]
+  },
+  {
+    "suite": "com.harrystation.ingest.cleanup.RetentionCleanupServiceTests",
+    "tests": 5,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.669,
+    "cases": [
+      {
+        "name": "budgetMarksPartialAndStopsInsteadOfChasingMoreRows",
+        "seconds": 0.305
+      },
+      {
+        "name": "overlappingRunIsRejectedWithoutSecondMutation",
+        "seconds": 0.073
+      },
+      {
+        "name": "repositoryRejectsArbitraryTableNames",
+        "seconds": 0.244
+      },
+      {
+        "name": "batchFailureRecordsPartialCountAndStopsTask",
+        "seconds": 0.027
+      },
+      {
+        "name": "cutoffIsFixedAtRunStartAndCleanupHistoryUsesItsRetention",
+        "seconds": 0.014
+      }
+    ]
+  },
+  {
+    "suite": "com.harrystation.ingest.config.SystemConfigCacheRaceTests",
+    "tests": 1,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.104,
+    "cases": [
+      {
+        "name": "staleReadCannotRepopulateCacheAfterUpdate",
+        "seconds": 0.103
+      }
+    ]
+  },
+  {
+    "suite": "com.harrystation.ingest.data.BoundedJsonTests",
+    "tests": 4,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.022,
+    "cases": [
+      {
+        "name": "boundedTextReaderCountsChineseAndEscapedBytesExactly",
+        "seconds": 0.008
+      },
+      {
+        "name": "boundedTextReaderStopsBeforeLargeInputEndsAndCloses",
+        "seconds": 0.002
+      },
+      {
+        "name": "jsonStringByteCountMatchesJacksonEscaping",
+        "seconds": 0.001
+      },
+      {
+        "name": "responseSizeGuardCountsJsonBytesExactlyWithinLimit",
+        "seconds": 0.006
+      }
+    ]
+  },
+  {
+    "suite": "com.harrystation.ingest.data.DataApiTests",
+    "tests": 9,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.423,
+    "cases": [
+      {
+        "name": "transactionRollsBackAllRowsOnConstraintViolation",
+        "seconds": 0.155
+      },
+      {
+        "name": "insertShapeAndColumnRulesRejectInvalidRows",
+        "seconds": 0.041
+      },
+      {
+        "name": "requestIdValidationRejectsBlankAndTooLongValues",
+        "seconds": 0.014
+      },
+      {
+        "name": "machineTokenInsertSucceedsAndLogsCall",
+        "seconds": 0.036
+      },
+      {
+        "name": "admissionAuthContentTypeAndRevokedTokenAreRejected",
+        "seconds": 0.018
+      },
+      {
+        "name": "tokenScopeAndStrictParserAreEnforced",
+        "seconds": 0.018
+      },
+      {
+        "name": "nonTransactionalPolicyAllowsOnlySingleRowInsert",
+        "seconds": 0.019
+      },
+      {
+        "name": "explicitOtherSchemaTokenExecutesAgainstResolvedQualifiedTable",
+        "seconds": 0.018
+      },
+      {
+        "name": "tokenAllowedDefaultSchemaCannotWriteSameNameInOtherSchema",
+        "seconds": 0.014
+      }
+    ]
+  },
+  {
+    "suite": "com.harrystation.ingest.data.DataBodyBudgetTests",
+    "tests": 3,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.052,
+    "cases": [
+      {
+        "name": "intakeMemoryLimitRejectsWithoutChargingExtraBytes",
+        "seconds": 0.046
+      },
+      {
+        "name": "transferFailureLeavesIntakeChargedUntilCallerReleases",
+        "seconds": 0.001
+      },
+      {
+        "name": "transferMovesOwnershipAtomicallyAndReleaseIsIdempotent",
+        "seconds": 0.002
+      }
+    ]
+  },
+  {
+    "suite": "com.harrystation.ingest.data.DataCrudTests",
+    "tests": 18,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.822,
+    "cases": [
+      {
+        "name": "selectValidationRules",
+        "seconds": 0.072
+      },
+      {
+        "name": "oversizedSelectReleasesPooledConnectionForNextRequest",
+        "seconds": 0.052
+      },
+      {
+        "name": "transactionalUpdateAndDeleteAllowMultipleAffectedRows",
+        "seconds": 0.04
+      },
+      {
+        "name": "nonTransactionalUpdateAndDeleteAllowMultipleAffectedRows",
+        "seconds": 0.016
+      },
+      {
+        "name": "responseSizeLimitReturnsCompleteError",
+        "seconds": 0.024
+      },
+      {
+        "name": "multipleNormalRowsAccumulateBeyondResponseBudget",
+        "seconds": 0.017
+      },
+      {
+        "name": "selectDefaultLimitAndTruncation",
+        "seconds": 0.066
+      },
+      {
+        "name": "explicitNullInsertAndUpdateAreSupported",
+        "seconds": 0.027
+      },
+      {
+        "name": "viewSelectWorksButWritesRequireTransactionSupport",
+        "seconds": 0.024
+      },
+      {
+        "name": "updateAndDeleteValidationRules",
+        "seconds": 0.039
+      },
+      {
+        "name": "updateAndDeleteNormalAndZeroRows",
+        "seconds": 0.036
+      },
+      {
+        "name": "lockWaitFailureMapsToTargetLockTimeout",
+        "seconds": 0.138
+      },
+      {
+        "name": "transactionConstraintFailuresRollBackAndDeleteForeignKeyFails",
+        "seconds": 0.032
+      },
+      {
+        "name": "updateDeleteRequireNonEmptyWhereAndTargetUnchanged",
+        "seconds": 0.022
+      },
+      {
+        "name": "selectReturnsConvertedRowsAndCallLog",
+        "seconds": 0.023
+      },
+      {
+        "name": "physicalAuthorizationAndSqlFragments",
+        "seconds": 0.054
+      },
+      {
+        "name": "selectSupportsWhereOperatorsAndEmptyResult",
+        "seconds": 0.05
+      },
+      {
+        "name": "whereValidationRules",
+        "seconds": 0.061
+      }
+    ]
+  },
+  {
+    "suite": "com.harrystation.ingest.data.DataExecutionPoolTests",
+    "tests": 16,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 4.911,
+    "cases": [
+      {
+        "name": "dispatcherRejectsExpiredTaskEvenBeforeTimerCallbackRuns",
+        "seconds": 0.061
+      },
+      {
+        "name": "queueCapacityZeroAllowsImmediateStartButNeverWaits",
+        "seconds": 0.029
+      },
+      {
+        "name": "disablingSourceCancelsQueuedWorkAndRejectsNewWork",
+        "seconds": 0.028
+      },
+      {
+        "name": "executionBudgetTimeoutDoesNotReleasePermitWhileWorkerStillRuns",
+        "seconds": 1.037
+      },
+      {
+        "name": "perSourceLimitIncreaseAndDecreaseAreAppliedWithoutKillingRunningWork",
+        "seconds": 0.044
+      },
+      {
+        "name": "queueMemoryBudgetIncludesQueuedAndInFlightBodies",
+        "seconds": 0.033
+      },
+      {
+        "name": "globalPermitAndQueueCapacityRejectBeyondConfiguredBound",
+        "seconds": 0.026
+      },
+      {
+        "name": "dynamicGlobalLimitIncreaseDispatchesQueuedWorkAndDecreaseDoesNotKillRunningWork",
+        "seconds": 0.032
+      },
+      {
+        "name": "httpCancellationKeepsPermitUntilRunningWorkerReturns",
+        "seconds": 0.029
+      },
+      {
+        "name": "sourceLimitIsClampedToHikariMax",
+        "seconds": 0.031
+      },
+      {
+        "name": "drainUsesMillisecondsRatherThanTreatingThemAsNanoseconds",
+        "seconds": 0.216
+      },
+      {
+        "name": "shutdownTimeoutReportsRemainingWorkerAndStillHoldsPermit",
+        "seconds": 2.246
+      },
+      {
+        "name": "queueTimeoutRemovesTaskAndReleasesBodyWithoutExecution",
+        "seconds": 1.026
+      },
+      {
+        "name": "shutdownCancelsQueuedWorkButDrainsRunningWork",
+        "seconds": 0.007
+      },
+      {
+        "name": "sameSourceTasksRunConcurrentlyWithoutJvmTableSerialization",
+        "seconds": 0.021
+      },
+      {
+        "name": "saturatedSourceDoesNotBlockAnotherSource",
+        "seconds": 0.03
+      }
+    ]
+  },
+  {
+    "suite": "com.harrystation.ingest.data.DataIntakeAdmissionTests",
+    "tests": 2,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.003,
+    "cases": [
+      {
+        "name": "intakeConcurrencyRejectsImmediatelyAndReleasesOnClose",
+        "seconds": 0.0
+      },
+      {
+        "name": "intakeConcurrencyLimitCanIncreaseDynamically",
+        "seconds": 0.001
+      }
+    ]
+  },
+  {
+    "suite": "com.harrystation.ingest.data.DataIntakeReaderTests",
+    "tests": 7,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.17,
+    "cases": [
+      {
+        "name": "intakeMemoryLimitRejectsActualBytes",
+        "seconds": 0.002
+      },
+      {
+        "name": "readFailureCanReleaseReservationExactlyOnce",
+        "seconds": 0.14
+      },
+      {
+        "name": "declaredContentLengthIsRejectedBeforeRead",
+        "seconds": 0.003
+      },
+      {
+        "name": "rejectsBodyBeyondBound",
+        "seconds": 0.001
+      },
+      {
+        "name": "unknownContentLengthStillRejectsTooLargeBody",
+        "seconds": 0.007
+      },
+      {
+        "name": "readsBodyWithinBound",
+        "seconds": 0.01
+      },
+      {
+        "name": "unknownContentLengthIsBoundedByActualChunkedBytes",
+        "seconds": 0.001
+      }
+    ]
+  },
+  {
+    "suite": "com.harrystation.ingest.data.DataPlaneLifecycleTests",
+    "tests": 2,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.251,
+    "cases": [
+      {
+        "name": "shutdownOrderIsDrainThenPoolsThenDriversThenSchedulerThreads",
+        "seconds": 0.246
+      },
+      {
+        "name": "lifecycleStopsBeforeWebServerGracefulShutdown",
+        "seconds": 0.002
+      }
+    ]
+  },
+  {
+    "suite": "com.harrystation.ingest.data.DataQueueTests",
+    "tests": 18,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 4.233,
+    "cases": [
+      {
+        "name": "queuedUpdateRejectsRevokedToken",
+        "seconds": 0.042
+      },
+      {
+        "name": "queueMemoryBudgetRejectsWith429AndRetryAfter",
+        "seconds": 0.025
+      },
+      {
+        "name": "workerRechecksTokenAfterQueueAndRejectsRevokedToken",
+        "seconds": 0.021
+      },
+      {
+        "name": "intakeConcurrencyRejectsWith429AndRetryAfter",
+        "seconds": 0.017
+      },
+      {
+        "name": "timedOutQueuedUpdateCannotWriteAfterWorkerResumes",
+        "seconds": 0.023
+      },
+      {
+        "name": "timedOutQueuedRequestCannotWriteAfterWorkerResumes",
+        "seconds": 0.025
+      },
+      {
+        "name": "drainingRejectsNewRequestsInBothResponseFormats",
+        "seconds": 0.022
+      },
+      {
+        "name": "queueFullReturns429AndRetryAfter",
+        "seconds": 0.02
+      },
+      {
+        "name": "workerRejectsTokenBoundToChangedDataSource",
+        "seconds": 0.024
+      },
+      {
+        "name": "legacyTimedOutQueuedRequestCannotWriteAndKeepsNumericCode",
+        "seconds": 0.026
+      },
+      {
+        "name": "abortedManagedConnectionIsEvictedWithoutCommittingWork",
+        "seconds": 0.065
+      },
+      {
+        "name": "queuedUpdateRechecksChangedOperationScope",
+        "seconds": 0.031
+      },
+      {
+        "name": "intakeMemoryBudgetRejectsWith429AndRetryAfter",
+        "seconds": 0.017
+      },
+      {
+        "name": "managementApiRespondsWhileDataWorkerIsHeld",
+        "seconds": 0.163
+      },
+      {
+        "name": "disablingDataSourceCancelsQueuedTaskAndRejectsNewRequest",
+        "seconds": 0.059
+      },
+      {
+        "name": "connectionPoolExhaustionHoldsPermitAndQueuesSecondRequest",
+        "seconds": 0.543
+      },
+      {
+        "name": "queueTimeoutReturns429WithRetryAfterAndNeverRunsCanceledTask",
+        "seconds": 1.063
+      },
+      {
+        "name": "legacyQueueTimeoutKeepsNumericCodeAndRetryAfter",
+        "seconds": 1.094
+      }
+    ]
+  },
+  {
+    "suite": "com.harrystation.ingest.data.DataRuntimeServiceTests",
+    "tests": 7,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.955,
+    "cases": [
+      {
+        "name": "defaultSettingsMatchTheStepSixContract",
+        "seconds": 0.004
+      },
+      {
+        "name": "memoryBudgetBelowMaximumBodyIsRejected",
+        "seconds": 0.003
+      },
+      {
+        "name": "executionConfigurationCannotBeChangedWhileDraining",
+        "seconds": 0.005
+      },
+      {
+        "name": "restartOnlyQueueCapacityPersistsButDoesNotResizeCurrentScheduler",
+        "seconds": 0.01
+      },
+      {
+        "name": "dynamicGlobalConcurrencyAppliesImmediatelyAndCanBeRestored",
+        "seconds": 0.007
+      },
+      {
+        "name": "invalidCrossConfigurationIsRejectedWithoutPersistence",
+        "seconds": 0.005
+      },
+      {
+        "name": "snapshotExposesMetricsAndRestartRequiredMetadata",
+        "seconds": 0.003
+      }
+    ]
+  },
+  {
+    "suite": "com.harrystation.ingest.data.DataSchedulingHttpTests",
+    "tests": 1,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.576,
+    "cases": [
+      {
+        "name": "queueCapacityRejectsThirdRequestWith429AndRetryAfter",
+        "seconds": 0.076
+      }
+    ]
+  },
+  {
+    "suite": "com.harrystation.ingest.data.DataWriteTransactionTests",
+    "tests": 4,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.195,
+    "cases": [
+      {
+        "name": "nonTransactionalMultiRowInsertIsRejectedBeforeWriting",
+        "seconds": 0.077
+      },
+      {
+        "name": "commitFailureIsReportedAsUncertainResult",
+        "seconds": 0.111
+      },
+      {
+        "name": "rollbackFailureEvictsWithoutEnablingAutoCommit",
+        "seconds": 0.004
+      },
+      {
+        "name": "workFailureRollsBackAndMapsConstraintViolation",
+        "seconds": 0.003
+      }
+    ]
+  },
+  {
+    "suite": "com.harrystation.ingest.data.InsertSqlWriterTests",
+    "tests": 2,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.091,
+    "cases": [
+      {
+        "name": "batchUnknownCountsAreNotFabricated",
+        "seconds": 0.088
+      },
+      {
+        "name": "batchKnownCountsAreSummed",
+        "seconds": 0.002
+      }
+    ]
+  },
+  {
+    "suite": "com.harrystation.ingest.data.QueuedRequestGuardTests",
+    "tests": 3,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.009,
+    "cases": [
+      {
+        "name": "completedResponseCannotStartWork",
+        "seconds": 0.003
+      },
+      {
+        "name": "cancellationWinsBeforeStart",
+        "seconds": 0.001
+      },
+      {
+        "name": "startedWorkIsNotMisreportedAsCancelledAndRunsOnce",
+        "seconds": 0.002
+      }
+    ]
+  },
+  {
+    "suite": "com.harrystation.ingest.data.SelectSqlExecutorTests",
+    "tests": 1,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.183,
+    "cases": [
+      {
+        "name": "oversizedTextClosesResultStatementAndReader",
+        "seconds": 0.179
+      }
+    ]
+  },
+  {
+    "suite": "com.harrystation.ingest.data.TableTransactionSupportTests",
+    "tests": 3,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.014,
+    "cases": [
+      {
+        "name": "explicitNonTransactionalPolicyDoesNotDemandCertifiedDialect",
+        "seconds": 0.004
+      },
+      {
+        "name": "mysqlInnoDBIsAccepted",
+        "seconds": 0.004
+      },
+      {
+        "name": "mysqlNonTransactionalTableIsRejectedDespiteServerSupport",
+        "seconds": 0.003
+      }
+    ]
+  },
+  {
+    "suite": "com.harrystation.ingest.datasource.DataSourceLifecycleRaceTests",
+    "tests": 5,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.691,
+    "cases": [
+      {
+        "name": "staleSnapshotAfterDisableCannotRecreatePool",
+        "seconds": 0.022
+      },
+      {
+        "name": "temporaryTestRespectsDriverWriteLock",
+        "seconds": 0.57
+      },
+      {
+        "name": "staleSnapshotAfterUpdateCannotRepublishOldPool",
+        "seconds": 0.021
+      },
+      {
+        "name": "staleSnapshotAfterDriverDisableCannotRebuildPool",
+        "seconds": 0.021
+      },
+      {
+        "name": "olderCandidatePublicationCannotOverwriteNewerVersion",
+        "seconds": 0.018
+      }
+    ]
+  },
+  {
+    "suite": "com.harrystation.ingest.DataSourceAutoCommitTests",
+    "tests": 1,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.009,
+    "cases": [
+      {
+        "name": "metadataConnectionsUseAutoCommit",
+        "seconds": 0.002
+      }
+    ]
+  },
+  {
+    "suite": "com.harrystation.ingest.driver.DriverRegistrationCleanupTests",
+    "tests": 1,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.073,
+    "cases": [
+      {
+        "name": "repeatedDriverValidationDoesNotLeaveGlobalRegistrationsBehind",
+        "seconds": 0.072
+      }
+    ]
+  },
+  {
+    "suite": "com.harrystation.ingest.DriverAndDataSourceApiTests",
+    "tests": 7,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 1.454,
+    "cases": [
+      {
+        "name": "driverDisableWaitsForInFlightLeaseBeforeClosingPoolAndLoader",
+        "seconds": 0.461
+      },
+      {
+        "name": "dataSourceUpdateKeepsInFlightLeaseOnOldPool",
+        "seconds": 0.158
+      },
+      {
+        "name": "failedReplacementPoolKeepsOldPoolAndDatabaseRecord",
+        "seconds": 0.125
+      },
+      {
+        "name": "jdbcUrlEmbeddedCredentialsAreRejectedAndLegacyResponsesMasked",
+        "seconds": 0.097
+      },
+      {
+        "name": "uploadedDriverCanRunMetadataAndReferenceChecks",
+        "seconds": 0.364
+      },
+      {
+        "name": "dataSourceMasksPasswordAndChecksReferenceAndVersion",
+        "seconds": 0.155
+      },
+      {
+        "name": "metadataUsesExactSchemaAndTableNames",
+        "seconds": 0.077
+      }
+    ]
+  },
+  {
+    "suite": "com.harrystation.ingest.DriverUploadBoundaryTests",
+    "tests": 7,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 1.163,
+    "cases": [
+      {
+        "name": "wrongExtensionIsRejected",
+        "seconds": 0.149
+      },
+      {
+        "name": "uploadRequiresLogin",
+        "seconds": 0.002
+      },
+      {
+        "name": "actualBytesAreBoundedEvenWhenMultipartSizeUnderreports",
+        "seconds": 0.144
+      },
+      {
+        "name": "malformedZipIsRejected",
+        "seconds": 0.143
+      },
+      {
+        "name": "emptyUploadIsRejected",
+        "seconds": 0.143
+      },
+      {
+        "name": "ordinaryUserCannotUploadExecutableDriver",
+        "seconds": 0.14
+      },
+      {
+        "name": "declaredDriverMustExistAndImplementJdbcDriver",
+        "seconds": 0.435
+      }
+    ]
+  },
+  {
+    "suite": "com.harrystation.ingest.LegacyIngestExceptionHandlerTests",
+    "tests": 1,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.002,
+    "cases": [
+      {
+        "name": "passesRetryAfterHeaderThrough",
+        "seconds": 0.001
+      }
+    ]
+  },
+  {
+    "suite": "com.harrystation.ingest.LegacyInsertBaselineTests",
+    "tests": 5,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.074,
+    "cases": [
+      {
+        "name": "legacyUnsupportedMediaTypeKeeps415AndNumericCode",
+        "seconds": 0.008
+      },
+      {
+        "name": "legacyInsertObjectArrayStillWorks",
+        "seconds": 0.024
+      },
+      {
+        "name": "legacyMixedFieldSetsStillUseLegacyGrouping",
+        "seconds": 0.011
+      },
+      {
+        "name": "legacyInsertErrorKeepsNumericCodeContract",
+        "seconds": 0.006
+      },
+      {
+        "name": "legacyConstraintFailureRemains400AndRollsBack",
+        "seconds": 0.014
+      }
+    ]
+  },
+  {
+    "suite": "com.harrystation.ingest.Step7AuditRedactionTests",
+    "tests": 2,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.359,
+    "cases": [
+      {
+        "name": "userAndPasswordAuditUseSafeSummaries",
+        "seconds": 0.228
+      },
+      {
+        "name": "dataSourceTokenAndDriverAuditsDoNotExposeCredentialsOrRawSecrets",
+        "seconds": 0.126
+      }
+    ]
+  },
+  {
+    "suite": "com.harrystation.ingest.Step7AuditTransactionTests",
+    "tests": 1,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.513,
+    "cases": [
+      {
+        "name": "failedSuccessAuditRollsBackSettingsAndRecordsFailureSeparately",
+        "seconds": 0.1
+      }
+    ]
+  },
+  {
+    "suite": "com.harrystation.ingest.Step7ManagementTests",
+    "tests": 32,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 3.034,
+    "cases": [
+      {
+        "name": "cleanupRunsDeleteExpiredLogsInBatchesAndExposeHistory",
+        "seconds": 0.102
+      },
+      {
+        "name": "settingsCenterRejectsSensitiveStaleVersionAndInvalidCrossValuesWithoutWrites",
+        "seconds": 0.109
+      },
+      {
+        "name": "legacyLogPageFiltersByApiKeyStatusAndTimeWhileArrayCompatibilityRemains",
+        "seconds": 0.094
+      },
+      {
+        "name": "settingsCenterListsSafeRowsUpdatesWithVersionAndAudits",
+        "seconds": 0.1
+      },
+      {
+        "name": "dataCallLogPageSupportsTimeFilterAndRejectsUnregisteredSort",
+        "seconds": 0.102
+      },
+      {
+        "name": "restartOnlySettingReportsEffectiveValueAndPendingRestart",
+        "seconds": 0.097
+      },
+      {
+        "name": "settingsGlobalVersionConflictRejectsSecondAdmin",
+        "seconds": 0.118
+      },
+      {
+        "name": "managementListEndpointsUseBoundedPagingEnvelopes",
+        "seconds": 0.129
+      },
+      {
+        "name": "settingsCenterRejectsCrossThatIsInvalidBeforeRestart",
+        "seconds": 0.068
+      },
+      {
+        "name": "concurrentSettingsUpdatesCannotCommitInvalidCombination()[1]",
+        "seconds": 0.075
+      },
+      {
+        "name": "concurrentSettingsUpdatesCannotCommitInvalidCombination()[2]",
+        "seconds": 0.08
+      },
+      {
+        "name": "concurrentSettingsUpdatesCannotCommitInvalidCombination()[3]",
+        "seconds": 0.079
+      },
+      {
+        "name": "concurrentSettingsUpdatesCannotCommitInvalidCombination()[4]",
+        "seconds": 0.086
+      },
+      {
+        "name": "concurrentSettingsUpdatesCannotCommitInvalidCombination()[5]",
+        "seconds": 0.081
+      },
+      {
+        "name": "concurrentSettingsUpdatesCannotCommitInvalidCombination()[6]",
+        "seconds": 0.111
+      },
+      {
+        "name": "concurrentSettingsUpdatesCannotCommitInvalidCombination()[7]",
+        "seconds": 0.083
+      },
+      {
+        "name": "concurrentSettingsUpdatesCannotCommitInvalidCombination()[8]",
+        "seconds": 0.081
+      },
+      {
+        "name": "concurrentSettingsUpdatesCannotCommitInvalidCombination()[9]",
+        "seconds": 0.075
+      },
+      {
+        "name": "concurrentSettingsUpdatesCannotCommitInvalidCombination()[10]",
+        "seconds": 0.078
+      },
+      {
+        "name": "concurrentSettingsUpdatesCannotCommitInvalidCombination()[11]",
+        "seconds": 0.086
+      },
+      {
+        "name": "concurrentSettingsUpdatesCannotCommitInvalidCombination()[12]",
+        "seconds": 0.088
+      },
+      {
+        "name": "concurrentSettingsUpdatesCannotCommitInvalidCombination()[13]",
+        "seconds": 0.089
+      },
+      {
+        "name": "concurrentSettingsUpdatesCannotCommitInvalidCombination()[14]",
+        "seconds": 0.079
+      },
+      {
+        "name": "concurrentSettingsUpdatesCannotCommitInvalidCombination()[15]",
+        "seconds": 0.075
+      },
+      {
+        "name": "concurrentSettingsUpdatesCannotCommitInvalidCombination()[16]",
+        "seconds": 0.086
+      },
+      {
+        "name": "concurrentSettingsUpdatesCannotCommitInvalidCombination()[17]",
+        "seconds": 0.09
+      },
+      {
+        "name": "concurrentSettingsUpdatesCannotCommitInvalidCombination()[18]",
+        "seconds": 0.092
+      },
+      {
+        "name": "concurrentSettingsUpdatesCannotCommitInvalidCombination()[19]",
+        "seconds": 0.091
+      },
+      {
+        "name": "concurrentSettingsUpdatesCannotCommitInvalidCombination()[20]",
+        "seconds": 0.074
+      },
+      {
+        "name": "dataCallLogsQueryAndFiltersReturnSafeFields",
+        "seconds": 0.071
+      },
+      {
+        "name": "driverDirectoryRemainsStartupValueUntilRestart",
+        "seconds": 0.003
+      },
+      {
+        "name": "newManagementEndpointsRejectUnauthenticatedUserAndFirstLoginAdmin",
+        "seconds": 0.294
+      }
+    ]
+  },
+  {
+    "suite": "com.harrystation.ingest.Step8ContractTests",
+    "tests": 2,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.325,
+    "cases": [
+      {
+        "name": "settingsRuntimePagingAndCompatibilityArraysMatchTheContract",
+        "seconds": 0.109
+      },
+      {
+        "name": "cookieCsrfOriginAndErrorStatusesMatchTheContract",
+        "seconds": 0.211
+      }
+    ]
+  },
+  {
+    "suite": "com.harrystation.ingest.Step8FaultInjectionTests",
+    "tests": 3,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 1.636,
+    "cases": [
+      {
+        "name": "callLogInsertFailureDoesNotRewriteTheCommittedResult",
+        "seconds": 0.025
+      },
+      {
+        "name": "unreachableTargetFailsBoundedAndRecordsSafeFailure",
+        "seconds": 1.017
+      },
+      {
+        "name": "metadataRepositoryFailureFailsClosedForAdminAndDataRequests",
+        "seconds": 0.085
+      }
+    ]
+  },
+  {
+    "suite": "com.harrystation.ingest.token.ApiTokenApiTests",
+    "tests": 8,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.7,
+    "cases": [
+      {
+        "name": "rotateAtomicallyReplacesSecretAndRevokesOldToken",
+        "seconds": 0.073
+      },
+      {
+        "name": "tokenCrudMasksSecretsAndRevocationIsPermanent",
+        "seconds": 0.087
+      },
+      {
+        "name": "machineTokenAndAdminJwtAreNotInterchangeable",
+        "seconds": 0.079
+      },
+      {
+        "name": "scopeUsesExactStructuredIdentityAndNoWildcard",
+        "seconds": 0.079
+      },
+      {
+        "name": "validationChecksOperationsPluginAndDataSourceState",
+        "seconds": 0.095
+      },
+      {
+        "name": "legacyStringAllowedTablesAreReadAsStructuredIdentities",
+        "seconds": 0.081
+      },
+      {
+        "name": "pluginRegistryRejectsOperationsOutsidePluginSupport",
+        "seconds": 0.072
+      },
+      {
+        "name": "expiredAndDisabledTokensFailAuthentication",
+        "seconds": 0.097
+      }
+    ]
+  },
+  {
+    "suite": "com.harrystation.ingest.token.ApiTokenRotationAtomicityTests",
+    "tests": 1,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.377,
+    "cases": [
+      {
+        "name": "rotateInsertFailureLeavesOldTokenActiveAndUnrevoked",
+        "seconds": 0.011
+      }
+    ]
+  },
+  {
+    "suite": "com.harrystation.ingest.tools.PerformanceTimestampTests",
+    "tests": 2,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.004,
+    "cases": [
+      {
+        "name": "invalidTimestampIsRejected",
+        "seconds": 0.003
+      },
+      {
+        "name": "isoAndLegacyPowerShellUtcTimestampIdentifySameInstant",
+        "seconds": 0.001
+      }
+    ]
+  }
+]

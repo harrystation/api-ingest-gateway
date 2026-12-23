@@ -1,0 +1,346 @@
+[
+  {
+    "suite": "com.harrystation.ingest.auth.AuthRefreshRaceTests",
+    "tests": 7,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 20.714,
+    "cases": [
+      {
+        "name": "concurrentRefreshOfSameTokenHasAtMostOneSuccess",
+        "seconds": 0.639
+      },
+      {
+        "name": "accountDisableSerializesAgainstRefreshWithStaleTokenSnapshot",
+        "seconds": 0.544
+      },
+      {
+        "name": "replayOfConsumedTokenRevokesFamilyPersistently",
+        "seconds": 0.52
+      },
+      {
+        "name": "activeTokenInRevokedFamilyCannotIssueAnotherToken",
+        "seconds": 0.498
+      },
+      {
+        "name": "passwordChangeSerializesAgainstRefreshWithStaleTokenSnapshot",
+        "seconds": 0.773
+      },
+      {
+        "name": "failedNewTokenInsertRollsBackConsumption",
+        "seconds": 0.465
+      },
+      {
+        "name": "concurrentReplayAndNewTokenRefreshCannotLeaveValidToken",
+        "seconds": 0.494
+      }
+    ]
+  },
+  {
+    "suite": "com.harrystation.ingest.auth.MySqlLastAdminIT",
+    "tests": 2,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 20.112,
+    "cases": [
+      {
+        "name": "twoAdminsConcurrentlyDisablingEachOtherCannotLeaveZeroAdmins",
+        "seconds": 10.527
+      },
+      {
+        "name": "twoAdminsConcurrentlyDemotingThemselvesCannotLeaveZeroAdmins",
+        "seconds": 9.578
+      }
+    ]
+  },
+  {
+    "suite": "com.harrystation.ingest.data.MySqlConcurrencyIT",
+    "tests": 1,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 11.029,
+    "cases": [
+      {
+        "name": "verifiesMySqlLockWaitCancellationAndTransactionDeadlock",
+        "seconds": 4.104
+      }
+    ]
+  },
+  {
+    "suite": "com.harrystation.ingest.data.MySqlCrudIT",
+    "tests": 1,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 10.222,
+    "cases": [
+      {
+        "name": "verifiesSelectUpdateDeleteAndTransactionSemanticsOnMySql",
+        "seconds": 3.245
+      }
+    ]
+  },
+  {
+    "suite": "com.harrystation.ingest.data.MySqlTableTransactionIT",
+    "tests": 1,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 1.399,
+    "cases": [
+      {
+        "name": "verifiesRealInnoDBAndMyISAMPolicies",
+        "seconds": 1.369
+      }
+    ]
+  },
+  {
+    "suite": "com.harrystation.ingest.MetadataNetworkOutageIT",
+    "tests": 1,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 19.894,
+    "cases": [
+      {
+        "name": "actualMetadataNetworkLossFailsClosedAndReconnectsWithoutTargetWrite",
+        "seconds": 19.863
+      }
+    ]
+  },
+  {
+    "suite": "com.harrystation.ingest.MultiAccountMysqlIT",
+    "tests": 4,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 55.875,
+    "cases": [
+      {
+        "name": "accountCreateReadUpdateDisableRestoreResetAndRoleIsolation",
+        "seconds": 2.088
+      },
+      {
+        "name": "twentyClientsAcrossSixAccountsShareOneTableWithoutLostOrDuplicateWrites()[1]",
+        "seconds": 15.555
+      },
+      {
+        "name": "twentyClientsAcrossSixAccountsShareOneTableWithoutLostOrDuplicateWrites()[2]",
+        "seconds": 15.353
+      },
+      {
+        "name": "twentyClientsAcrossSixAccountsShareOneTableWithoutLostOrDuplicateWrites()[3]",
+        "seconds": 16.403
+      }
+    ]
+  },
+  {
+    "suite": "com.harrystation.ingest.MySqlStep7IT",
+    "tests": 3,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 22.556,
+    "cases": [
+      {
+        "name": "successAndFailedAuditRowsFollowMySqlTransactions",
+        "seconds": 1.63
+      },
+      {
+        "name": "pagedLogQueriesUseMySqlLimitOffsetAndTimeFilters",
+        "seconds": 0.624
+      },
+      {
+        "name": "cleanupDeletesOnlyExpiredMetadataRowsAndLeavesTargetBusinessTables",
+        "seconds": 1.153
+      }
+    ]
+  },
+  {
+    "suite": "com.harrystation.ingest.MySqlStep8IT",
+    "tests": 9,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 44.742,
+    "cases": [
+      {
+        "name": "adminFirstLoginForcedPasswordChangeRefreshCsrfOriginAndLogout",
+        "seconds": 2.8
+      },
+      {
+        "name": "registrationToggleAndUserCannotAccessAdminApis",
+        "seconds": 1.599
+      },
+      {
+        "name": "uploadedDriverDetailAndMySqlDataSourceMetadata",
+        "seconds": 2.373
+      },
+      {
+        "name": "tokenCreateAllowedOperationsRotateAndRevoke",
+        "seconds": 2.37
+      },
+      {
+        "name": "crossTableAndCrossSchemaAuthorizationIsolation",
+        "seconds": 3.608
+      },
+      {
+        "name": "insertSelectAndAdminDataCallLogsOnInnoDb",
+        "seconds": 5.405
+      },
+      {
+        "name": "updateDeleteRulesOnInnoDb",
+        "seconds": 3.604
+      },
+      {
+        "name": "innodbAndMyIsamExplicitPolicies",
+        "seconds": 4.422
+      },
+      {
+        "name": "legacyInsertContractAndLegacyIngestLogQueries",
+        "seconds": 3.306
+      }
+    ]
+  },
+  {
+    "suite": "com.harrystation.ingest.Step7ManagementTests",
+    "tests": 32,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 28.299,
+    "cases": [
+      {
+        "name": "cleanupRunsDeleteExpiredLogsInBatchesAndExposeHistory",
+        "seconds": 1.452
+      },
+      {
+        "name": "settingsCenterRejectsSensitiveStaleVersionAndInvalidCrossValuesWithoutWrites",
+        "seconds": 1.599
+      },
+      {
+        "name": "legacyLogPageFiltersByApiKeyStatusAndTimeWhileArrayCompatibilityRemains",
+        "seconds": 0.39
+      },
+      {
+        "name": "settingsCenterListsSafeRowsUpdatesWithVersionAndAudits",
+        "seconds": 0.74
+      },
+      {
+        "name": "dataCallLogPageSupportsTimeFilterAndRejectsUnregisteredSort",
+        "seconds": 0.687
+      },
+      {
+        "name": "restartOnlySettingReportsEffectiveValueAndPendingRestart",
+        "seconds": 1.071
+      },
+      {
+        "name": "settingsGlobalVersionConflictRejectsSecondAdmin",
+        "seconds": 0.708
+      },
+      {
+        "name": "managementListEndpointsUseBoundedPagingEnvelopes",
+        "seconds": 0.791
+      },
+      {
+        "name": "settingsCenterRejectsCrossThatIsInvalidBeforeRestart",
+        "seconds": 0.885
+      },
+      {
+        "name": "concurrentSettingsUpdatesCannotCommitInvalidCombination()[1]",
+        "seconds": 0.836
+      },
+      {
+        "name": "concurrentSettingsUpdatesCannotCommitInvalidCombination()[2]",
+        "seconds": 0.834
+      },
+      {
+        "name": "concurrentSettingsUpdatesCannotCommitInvalidCombination()[3]",
+        "seconds": 0.836
+      },
+      {
+        "name": "concurrentSettingsUpdatesCannotCommitInvalidCombination()[4]",
+        "seconds": 0.882
+      },
+      {
+        "name": "concurrentSettingsUpdatesCannotCommitInvalidCombination()[5]",
+        "seconds": 0.797
+      },
+      {
+        "name": "concurrentSettingsUpdatesCannotCommitInvalidCombination()[6]",
+        "seconds": 0.782
+      },
+      {
+        "name": "concurrentSettingsUpdatesCannotCommitInvalidCombination()[7]",
+        "seconds": 0.826
+      },
+      {
+        "name": "concurrentSettingsUpdatesCannotCommitInvalidCombination()[8]",
+        "seconds": 0.839
+      },
+      {
+        "name": "concurrentSettingsUpdatesCannotCommitInvalidCombination()[9]",
+        "seconds": 0.82
+      },
+      {
+        "name": "concurrentSettingsUpdatesCannotCommitInvalidCombination()[10]",
+        "seconds": 0.805
+      },
+      {
+        "name": "concurrentSettingsUpdatesCannotCommitInvalidCombination()[11]",
+        "seconds": 0.792
+      },
+      {
+        "name": "concurrentSettingsUpdatesCannotCommitInvalidCombination()[12]",
+        "seconds": 0.798
+      },
+      {
+        "name": "concurrentSettingsUpdatesCannotCommitInvalidCombination()[13]",
+        "seconds": 0.864
+      },
+      {
+        "name": "concurrentSettingsUpdatesCannotCommitInvalidCombination()[14]",
+        "seconds": 0.813
+      },
+      {
+        "name": "concurrentSettingsUpdatesCannotCommitInvalidCombination()[15]",
+        "seconds": 0.807
+      },
+      {
+        "name": "concurrentSettingsUpdatesCannotCommitInvalidCombination()[16]",
+        "seconds": 0.795
+      },
+      {
+        "name": "concurrentSettingsUpdatesCannotCommitInvalidCombination()[17]",
+        "seconds": 0.828
+      },
+      {
+        "name": "concurrentSettingsUpdatesCannotCommitInvalidCombination()[18]",
+        "seconds": 0.865
+      },
+      {
+        "name": "concurrentSettingsUpdatesCannotCommitInvalidCombination()[19]",
+        "seconds": 0.788
+      },
+      {
+        "name": "concurrentSettingsUpdatesCannotCommitInvalidCombination()[20]",
+        "seconds": 0.828
+      },
+      {
+        "name": "dataCallLogsQueryAndFiltersReturnSafeFields",
+        "seconds": 0.265
+      },
+      {
+        "name": "driverDirectoryRemainsStartupValueUntilRestart",
+        "seconds": 0.199
+      },
+      {
+        "name": "newManagementEndpointsRejectUnauthenticatedUserAndFirstLoginAdmin",
+        "seconds": 0.77
+      }
+    ]
+  }
+]

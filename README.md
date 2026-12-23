@@ -1,6 +1,6 @@
-# ai-ingest-gateway
+# API 数据网关
 
-Receives JSON data from an AI platform HTTP node and writes it to configured JDBC data sources.
+A controlled JDBC gateway for authenticated API calls and structured JSON CRUD, independent of any AI platform.
 
 > 正在按 V1.1 蓝图分步重构。第 1-6 步已完成 review 及 review 修复；第 7 步已完成 review 并收录 review 修复；第 8 步集成、故障、性能与发布验收已完成，等待 review。**V1 默认推荐单实例部署。**
 
