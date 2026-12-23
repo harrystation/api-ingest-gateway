@@ -110,6 +110,13 @@ public class ApiTokenService {
     public ApiTokenSecretResponse create(ApiTokenRequest request) {
         TokenConfig config = validateConfig(request, null);
         return transactionTemplate.execute(status -> {
+            lockDataSources(config.dataSourceId());
+            DataSourceRecord lockedDataSource = dataSourceRepository.findById(config.dataSourceId())
+                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "NOT_FOUND", "数据源不存在"));
+            if (!lockedDataSource.enabled()) {
+                throw new ApiException(HttpStatus.UNPROCESSABLE_ENTITY, "DATASOURCE_DISABLED", "数据源已停用");
+            }
+            validateAdminCapabilities(config.allowedOperations(), config.allowTableInfo(), lockedDataSource);
             String rawToken = secrets.newRawToken();
             long id = repository.insert(new ApiTokenRecord(
                 null,
@@ -147,7 +154,9 @@ public class ApiTokenService {
         if (snapshot.isUserOwned()) {
             return userTokenService.updateAsAdmin(id, request);
         }
+        TokenConfig preConfig = validateConfig(request, snapshot);
         return transactionTemplate.execute(status -> {
+            lockDataSources(snapshot.dataSourceId(), preConfig.dataSourceId());
             ApiTokenRecord existing = repository.findByIdForUpdate(id)
                 .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "NOT_FOUND", "Token 不存在"));
             if (existing.revoked()) {
@@ -233,6 +242,7 @@ public class ApiTokenService {
             return userTokenService.rotateAsAdmin(id);
         }
         return transactionTemplate.execute(status -> {
+            lockDataSources(snapshot.dataSourceId());
             ApiTokenRecord existing = repository.findByIdForUpdate(id)
                 .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "NOT_FOUND", "Token 不存在"));
             if (existing.revoked()) {
@@ -275,6 +285,13 @@ public class ApiTokenService {
                     + ", prefix=" + response.tokenPrefix() + ", ownerType=ADMIN");
             return new ApiTokenSecretResponse(rawToken, response);
         });
+    }
+
+    private void lockDataSources(long... ids) {
+        for (long dataSourceId : java.util.Arrays.stream(ids).distinct().sorted().toArray()) {
+            dataSourceRepository.findByIdForUpdate(dataSourceId)
+                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "NOT_FOUND", "数据源不存在"));
+        }
     }
 
     private ApiTokenRecord require(long id) {
